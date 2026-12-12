@@ -37,10 +37,6 @@ export default function LoginFlow({
     }
   }, [view, setVaultStep]);
 
-  useEffect(() => {
-    setPinLength(pin.length);
-  }, [pin, setPinLength]);
-
   const [error, setError] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
   const [loading, setLoading] = useState(false);
@@ -58,6 +54,10 @@ export default function LoginFlow({
   // Step 2 fields
   const [pin, setPin] = useState("");
   const [confirmPin, setConfirmPin] = useState("");
+
+  useEffect(() => {
+    setPinLength(pin.length);
+  }, [pin, setPinLength]);
 
   // Step 3 fields
   const [confirmPassword, setConfirmPassword] = useState("");
