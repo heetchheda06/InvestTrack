@@ -35,7 +35,7 @@ export default function App() {
       setAuthState({
         loading: false,
         authenticated: false,
-        needsSetup: false,
+        needsSetup: true,
         user: null,
         lockState: null,
       });

@@ -28,8 +28,13 @@ export default function LoginFlow({
 
   // step: 1 | 2 | 3 | "recovery_codes" | "forgot_password" | "forgot_pin" | "forgot_identity"
   const [view, setView] = useState(initialLockState ? 2 : 1);
+  const [step1Mode, setStep1Mode] = useState(needsSetup ? "signup" : "signin");
   const [stepToken, setStepToken] = useState(initialLockState?.stepToken || "");
   const [needsPinSetup, setNeedsPinSetup] = useState(false);
+
+  useEffect(() => {
+    setStep1Mode(needsSetup ? "signup" : "signin");
+  }, [needsSetup]);
 
   const [error, setError] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
@@ -357,8 +362,39 @@ export default function LoginFlow({
         )}
         {infoMsg && <div className="alert-banner alert-success">{infoMsg}</div>}
 
-        {/* STEP 1: Create Account or Sign In */}
-        {view === 1 && needsSetup && (
+        {/* STEP 1: Sign Up or Sign In */}
+        {view === 1 && (
+          <div className="segmented-control" style={{ marginBottom: "1rem" }} role="tablist" aria-label="Authentication mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={step1Mode === "signup"}
+              className={`segmented-btn ${step1Mode === "signup" ? "active" : ""}`}
+              onClick={() => {
+                setError("");
+                setInfoMsg("");
+                setStep1Mode("signup");
+              }}
+            >
+              Sign Up
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={step1Mode === "signin"}
+              className={`segmented-btn ${step1Mode === "signin" ? "active" : ""}`}
+              onClick={() => {
+                setError("");
+                setInfoMsg("");
+                setStep1Mode("signin");
+              }}
+            >
+              Sign In
+            </button>
+          </div>
+        )}
+
+        {view === 1 && step1Mode === "signup" && (
           <form onSubmit={handleCreateAccount} className="auth-form">
             <h2 className="auth-title">Create your account</h2>
             <p className="auth-sub">
@@ -416,7 +452,7 @@ export default function LoginFlow({
           </form>
         )}
 
-        {view === 1 && !needsSetup && (
+        {view === 1 && step1Mode === "signin" && (
           <form onSubmit={handleStep1Login} className="auth-form">
             <h2 className="auth-title">Sign in</h2>
             <p className="auth-sub">Enter your email or username and password.</p>
