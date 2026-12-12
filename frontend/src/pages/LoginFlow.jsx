@@ -1,0 +1,798 @@
+import { useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  Download,
+  Lock,
+  Moon,
+  ShieldCheck,
+  Sun,
+  TrendingUp,
+} from "lucide-react";
+import { api } from "../api/client";
+import { PasswordInput, PinKeypad } from "../components/AuthWidgets";
+
+export default function LoginFlow({
+  needsSetup,
+  initialLockState = null,
+  onAuthenticated,
+}) {
+  const [theme, setTheme] = useState(
+    () => localStorage.getItem("investtrack_theme") || "light"
+  );
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("investtrack_theme", theme);
+  }, [theme]);
+
+  // step: 1 | 2 | 3 | "recovery_codes" | "forgot_password" | "forgot_pin" | "forgot_identity"
+  const [view, setView] = useState(initialLockState ? 2 : 1);
+  const [stepToken, setStepToken] = useState(initialLockState?.stepToken || "");
+  const [needsPinSetup, setNeedsPinSetup] = useState(false);
+
+  const [error, setError] = useState("");
+  const [infoMsg, setInfoMsg] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [lockoutSeconds, setLockoutSeconds] = useState(0);
+
+  // Step 1 fields
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState([]);
+  const [copiedCodes, setCopiedCodes] = useState(false);
+
+  // Step 2 fields
+  const [pin, setPin] = useState("");
+  const [confirmPin, setConfirmPin] = useState("");
+
+  // Step 3 fields
+  const [confirmPassword, setConfirmPassword] = useState("");
+
+  // Forgot / Reset fields
+  const [forgotIdentifier, setForgotIdentifier] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [resetCode, setResetCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [pinVerifyType, setPinVerifyType] = useState("otp");
+  const [identityHint, setIdentityHint] = useState(null);
+
+  useEffect(() => {
+    if (initialLockState?.stepToken) {
+      setStepToken(initialLockState.stepToken);
+      setView(2);
+      setNeedsPinSetup(false);
+    }
+  }, [initialLockState]);
+
+  useEffect(() => {
+    if (lockoutSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setLockoutSeconds((s) => (s > 1 ? s - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockoutSeconds]);
+
+  const handleApiError = (err) => {
+    setError(err.message);
+    if (err.status === 429 && err.retryAfter) {
+      setLockoutSeconds(err.retryAfter);
+    }
+  };
+
+  const resetToSignIn = () => {
+    setView(1);
+    setStepToken("");
+    setPin("");
+    setConfirmPin("");
+    setPassword("");
+    setConfirmPassword("");
+    setError("");
+    setInfoMsg("");
+    setOtpSent(false);
+    setResetCode("");
+    setIdentityHint(null);
+  };
+
+  // --- Handlers ---
+
+  const handleCreateAccount = async (e) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const res = await api.setupAccount({ name, email, username, password });
+      setStepToken(res.step_token);
+      setRecoveryCodes(res.recovery_codes);
+      setNeedsPinSetup(true);
+      setIdentifier(email);
+      setPassword("");
+      setView("recovery_codes");
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleStep1Login = async (e) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const res = await api.step1Login({ identifier, password });
+      setStepToken(res.step_token);
+      setNeedsPinSetup(res.status === "pin_setup_required");
+      setPassword("");
+      setPin("");
+      setConfirmPin("");
+      setView(2);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleStep2Submit = async (e) => {
+    e.preventDefault();
+    setError("");
+    if (pin.length < 4) {
+      setError("Enter a 4 to 6 digit PIN.");
+      return;
+    }
+    if (needsPinSetup && pin !== confirmPin) {
+      setError("PINs do not match.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = needsPinSetup
+        ? await api.step2SetPin({ step_token: stepToken, pin, confirm_pin: confirmPin })
+        : await api.step2VerifyPin({ step_token: stepToken, pin });
+      setStepToken(res.step_token);
+      setPin("");
+      setConfirmPin("");
+      setConfirmPassword("");
+      setView(3);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleStep3Submit = async (e) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const res = await api.step3VerifyPassword({
+        step_token: stepToken,
+        password: confirmPassword,
+      });
+      setConfirmPassword("");
+      onAuthenticated(res.user);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSendOtp = async (purpose) => {
+    setError("");
+    setInfoMsg("");
+    if (!forgotIdentifier.trim()) {
+      setError("Enter your email or username first.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await api.requestOtp({ identifier: forgotIdentifier, purpose });
+      setOtpSent(true);
+      setInfoMsg(res.message);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetPassword = async (e) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const res = await api.resetPassword({
+        identifier: forgotIdentifier,
+        code: resetCode,
+        new_password: newPassword,
+      });
+      setNewPassword("");
+      setResetCode("");
+      resetToSignIn();
+      setInfoMsg(res.message);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetPin = async (e) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const res = await api.resetPin({
+        identifier: forgotIdentifier,
+        verification_type: pinVerifyType,
+        credential: resetCode,
+        new_pin: newPin,
+      });
+      setNewPin("");
+      setResetCode("");
+      resetToSignIn();
+      setInfoMsg(res.message);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyIdentity = async (e) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const res = await api.forgotVerifyIdentity({
+        identifier: forgotIdentifier,
+        code: resetCode,
+      });
+      setIdentityHint(res);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const copyRecoveryCodes = async () => {
+    await navigator.clipboard.writeText(recoveryCodes.join("\n"));
+    setCopiedCodes(true);
+    setTimeout(() => setCopiedCodes(false), 2000);
+  };
+
+  const downloadRecoveryCodes = () => {
+    const content = `InvestTrack One-Time Recovery Codes\nKeep these in a safe place. Each code works once.\n\n${recoveryCodes.join("\n")}\n`;
+    const blob = new Blob([content], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "investtrack-recovery-codes.txt";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const stepNumber = typeof view === "number" ? view : null;
+
+  return (
+    <div className="auth-split">
+      <aside className="auth-brand-panel">
+        <div className="brand" style={{ position: "relative", zIndex: 1 }}>
+          <span className="brand-icon" style={{ background: "rgba(255,255,255,0.18)" }}>
+            <TrendingUp size={18} />
+          </span>
+          <span>InvestTrack</span>
+        </div>
+
+        <div className="auth-brand-copy">
+          <h1>One calm place for every rupee you invest.</h1>
+          <p>
+            Track Indian stocks, mutual fund SIPs, gold, FDs, crypto, and LIC policies with XIRR, maturity alerts, and local-first privacy.
+          </p>
+        </div>
+
+        <div className="auth-feature-list">
+          <div className="auth-feature-item">
+            <ShieldCheck size={17} />
+            <span>3-step authentication with Argon2 &amp; PIN protection</span>
+          </div>
+          <div className="auth-feature-item">
+            <Lock size={17} />
+            <span>100% local SQLite storage &amp; AES-256 encrypted backups</span>
+          </div>
+        </div>
+      </aside>
+
+      <div className="auth-form-panel">
+        <div className="auth-card card">
+          <div className="auth-top">
+            <div className="brand">
+              <span className="brand-icon">
+                <TrendingUp size={18} />
+              </span>
+              <span>InvestTrack</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+              aria-label="Toggle theme"
+            >
+              {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}
+            </button>
+          </div>
+
+          {stepNumber && (
+            <div className="auth-step-dots" aria-label={`Step ${stepNumber} of 3`}>
+              <span className="auth-step-label">Step {stepNumber} of 3</span>
+              <div className="auth-dots-row">
+                {[1, 2, 3].map((s) => (
+                  <span
+                    key={s}
+                    className={`auth-step-dot ${
+                      s === stepNumber ? "active" : s < stepNumber ? "done" : ""
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+        {lockoutSeconds > 0 && (
+          <div className="alert-banner alert-error">
+            Locked out. Retry in {Math.floor(lockoutSeconds / 60)}m{" "}
+            {lockoutSeconds % 60}s.
+          </div>
+        )}
+        {error && lockoutSeconds === 0 && (
+          <div className="alert-banner alert-error">{error}</div>
+        )}
+        {infoMsg && <div className="alert-banner alert-success">{infoMsg}</div>}
+
+        {/* STEP 1: Create Account or Sign In */}
+        {view === 1 && needsSetup && (
+          <form onSubmit={handleCreateAccount} className="auth-form">
+            <h2 className="auth-title">Create your account</h2>
+            <p className="auth-sub">
+              First-time setup. Your portfolio is encrypted and protected behind 3-step verification.
+            </p>
+            <div className="form-group">
+              <label className="form-label" htmlFor="setup-name">Full Name</label>
+              <input
+                id="setup-name"
+                className="input"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Heet Patel"
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label" htmlFor="setup-email">Email</label>
+              <input
+                id="setup-email"
+                type="email"
+                className="input"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label" htmlFor="setup-username">Username</label>
+              <input
+                id="setup-username"
+                className="input"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="e.g. heet"
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label" htmlFor="setup-password">
+                Password (min 10 chars, upper, lower, number, symbol)
+              </label>
+              <PasswordInput
+                id="setup-password"
+                value={password}
+                onChange={setPassword}
+                autoComplete="new-password"
+                showStrength
+              />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={loading}>
+              {loading ? "Creating account..." : "Create Account & Continue"}
+            </button>
+          </form>
+        )}
+
+        {view === 1 && !needsSetup && (
+          <form onSubmit={handleStep1Login} className="auth-form">
+            <h2 className="auth-title">Sign in</h2>
+            <p className="auth-sub">Enter your email or username and password.</p>
+            <div className="form-group">
+              <label className="form-label" htmlFor="login-id">Email or Username</label>
+              <input
+                id="login-id"
+                className="input"
+                required
+                autoComplete="username"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="Email or username"
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label" htmlFor="login-pw">Password</label>
+              <PasswordInput
+                id="login-pw"
+                value={password}
+                onChange={setPassword}
+              />
+            </div>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={loading || lockoutSeconds > 0}
+            >
+              {loading ? "Verifying..." : "Continue to PIN"}
+            </button>
+            <div className="auth-links">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setError("");
+                  setInfoMsg("");
+                  setForgotIdentifier(identifier);
+                  setView("forgot_password");
+                }}
+              >
+                Forgot password?
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setError("");
+                  setInfoMsg("");
+                  setForgotIdentifier(identifier);
+                  setView("forgot_identity");
+                }}
+              >
+                Forgot email/username?
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* RECOVERY CODES (shown once after setup) */}
+        {view === "recovery_codes" && (
+          <div className="auth-form">
+            <h2 className="auth-title" style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
+              <ShieldCheck size={20} className="text-gain" /> Save your recovery codes
+            </h2>
+            <p className="auth-sub">
+              Each code can be used once to recover your password or PIN if email OTP is unavailable. They will not be shown again.
+            </p>
+            <div className="recovery-grid">
+              {recoveryCodes.map((c) => (
+                <code key={c} className="recovery-code">
+                  {c}
+                </code>
+              ))}
+            </div>
+            <div style={{ display: "flex", gap: "0.5rem" }}>
+              <button type="button" className="btn btn-secondary" style={{ flex: 1 }} onClick={copyRecoveryCodes}>
+                {copiedCodes ? <Check size={15} /> : <Copy size={15} />}
+                {copiedCodes ? "Copied" : "Copy"}
+              </button>
+              <button type="button" className="btn btn-secondary" style={{ flex: 1 }} onClick={downloadRecoveryCodes}>
+                <Download size={15} /> Download
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setView(2)}
+            >
+              I saved them — Continue to Step 2
+            </button>
+          </div>
+        )}
+
+        {/* STEP 2: PIN */}
+        {view === 2 && (
+          <form onSubmit={handleStep2Submit} className="auth-form">
+            <h2 className="auth-title">
+              {needsPinSetup ? "Set your 4–6 digit PIN" : "Enter your PIN"}
+            </h2>
+            <p className="auth-sub">
+              {needsPinSetup
+                ? "Choose a 4 to 6 digit PIN (avoid 0000 or 1234)."
+                : "Use the keypad or keyboard to enter your security PIN."}
+            </p>
+
+            <PinKeypad value={pin} onChange={setPin} label="Security PIN" />
+
+            {needsPinSetup && (
+              <div className="form-group">
+                <label className="form-label">Confirm PIN</label>
+                <PinKeypad
+                  value={confirmPin}
+                  onChange={setConfirmPin}
+                  label="Confirm Security PIN"
+                />
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={loading || lockoutSeconds > 0}
+            >
+              {loading ? "Verifying PIN..." : needsPinSetup ? "Save PIN & Continue" : "Verify PIN"}
+            </button>
+
+            <div className="auth-links">
+              {!needsPinSetup && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setError("");
+                    setInfoMsg("");
+                    setForgotIdentifier(identifier);
+                    setView("forgot_pin");
+                  }}
+                >
+                  Forgot PIN?
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={resetToSignIn}
+              >
+                <ArrowLeft size={14} /> Back to sign in
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* STEP 3: Password Confirmation */}
+        {view === 3 && (
+          <form onSubmit={handleStep3Submit} className="auth-form">
+            <h2 className="auth-title" style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
+              <Lock size={18} /> Confirm your password
+            </h2>
+            <p className="auth-sub">
+              Final step: re-enter your account password to unlock your portfolio.
+            </p>
+            <div className="form-group">
+              <label className="form-label" htmlFor="step3-pw">Password</label>
+              <PasswordInput
+                id="step3-pw"
+                value={confirmPassword}
+                onChange={setConfirmPassword}
+              />
+            </div>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={loading || lockoutSeconds > 0}
+            >
+              {loading ? "Unlocking..." : "Unlock InvestTrack"}
+            </button>
+            <div className="auth-links">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setError("");
+                  setInfoMsg("");
+                  setForgotIdentifier(identifier);
+                  setView("forgot_password");
+                }}
+              >
+                Forgot password?
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={resetToSignIn}
+              >
+                <ArrowLeft size={14} /> Back to sign in
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* FORGOT PASSWORD */}
+        {view === "forgot_password" && (
+          <form onSubmit={handleResetPassword} className="auth-form">
+            <h2 className="auth-title">Reset Password</h2>
+            <p className="auth-sub">
+              Request a 6-digit email OTP (or enter a one-time recovery code).
+            </p>
+            <div className="form-group">
+              <label className="form-label">Email or Username</label>
+              <div style={{ display: "flex", gap: "0.5rem" }}>
+                <input
+                  className="input"
+                  style={{ flex: 1 }}
+                  value={forgotIdentifier}
+                  onChange={(e) => setForgotIdentifier(e.target.value)}
+                  placeholder="Email or username"
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={loading}
+                  onClick={() => handleSendOtp("reset_password")}
+                >
+                  {otpSent ? "Resend OTP" : "Send OTP"}
+                </button>
+              </div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">6-Digit OTP or Recovery Code</label>
+              <input
+                className="input"
+                required
+                value={resetCode}
+                onChange={(e) => setResetCode(e.target.value)}
+                placeholder="e.g. 482910 or ABCD-EFGH"
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label">New Strong Password</label>
+              <PasswordInput
+                value={newPassword}
+                onChange={setNewPassword}
+                autoComplete="new-password"
+                showStrength
+              />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={loading}>
+              {loading ? "Resetting..." : "Reset Password"}
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={resetToSignIn}>
+              <ArrowLeft size={14} /> Back to sign in
+            </button>
+          </form>
+        )}
+
+        {/* FORGOT PIN */}
+        {view === "forgot_pin" && (
+          <form onSubmit={handleResetPin} className="auth-form">
+            <h2 className="auth-title">Reset PIN</h2>
+            <p className="auth-sub">
+              Verify with your account password, email OTP, or recovery code.
+            </p>
+            <div className="form-group">
+              <label className="form-label">Email or Username</label>
+              <div style={{ display: "flex", gap: "0.5rem" }}>
+                <input
+                  className="input"
+                  style={{ flex: 1 }}
+                  value={forgotIdentifier}
+                  onChange={(e) => setForgotIdentifier(e.target.value)}
+                  placeholder="Email or username"
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={loading}
+                  onClick={() => handleSendOtp("reset_pin")}
+                >
+                  Send OTP
+                </button>
+              </div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Verification Method</label>
+              <select
+                className="select"
+                value={pinVerifyType}
+                onChange={(e) => setPinVerifyType(e.target.value)}
+              >
+                <option value="otp">6-Digit Email OTP</option>
+                <option value="recovery">One-Time Recovery Code</option>
+                <option value="password">Account Password</option>
+              </select>
+            </div>
+            <div className="form-group">
+              <label className="form-label">
+                {pinVerifyType === "password"
+                  ? "Account Password"
+                  : pinVerifyType === "recovery"
+                  ? "Recovery Code"
+                  : "6-Digit OTP"}
+              </label>
+              <input
+                type={pinVerifyType === "password" ? "password" : "text"}
+                className="input"
+                required
+                value={resetCode}
+                onChange={(e) => setResetCode(e.target.value)}
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label">New 4–6 Digit PIN</label>
+              <PinKeypad value={newPin} onChange={setNewPin} label="New PIN" />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={loading}>
+              {loading ? "Resetting PIN..." : "Reset PIN"}
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={resetToSignIn}>
+              <ArrowLeft size={14} /> Back to sign in
+            </button>
+          </form>
+        )}
+
+        {/* FORGOT IDENTITY */}
+        {view === "forgot_identity" && (
+          <form onSubmit={handleVerifyIdentity} className="auth-form">
+            <h2 className="auth-title">Find Email / Username</h2>
+            <p className="auth-sub">
+              Enter whichever you remember to receive an OTP, or use a recovery code.
+            </p>
+            <div className="form-group">
+              <label className="form-label">Known Email or Username</label>
+              <div style={{ display: "flex", gap: "0.5rem" }}>
+                <input
+                  className="input"
+                  style={{ flex: 1 }}
+                  value={forgotIdentifier}
+                  onChange={(e) => setForgotIdentifier(e.target.value)}
+                  placeholder="Email or username"
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={loading}
+                  onClick={() => handleSendOtp("forgot_identity")}
+                >
+                  Send OTP
+                </button>
+              </div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">6-Digit OTP or Recovery Code</label>
+              <input
+                className="input"
+                required
+                value={resetCode}
+                onChange={(e) => setResetCode(e.target.value)}
+              />
+            </div>
+            {identityHint && (
+              <div className="alert-banner alert-success">
+                Email: <strong>{identityHint.email_hint}</strong> • Username:{" "}
+                <strong>{identityHint.username_hint}</strong>
+              </div>
+            )}
+            <button type="submit" className="btn btn-primary" disabled={loading}>
+              Verify &amp; Show Hint
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={resetToSignIn}>
+              <ArrowLeft size={14} /> Back to sign in
+            </button>
+          </form>
+        )}
+        </div>
+      </div>
+    </div>
+  );
+}

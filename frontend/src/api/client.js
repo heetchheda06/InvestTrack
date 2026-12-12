@@ -1,0 +1,257 @@
+const BASE_URL = "/api";
+
+function getCookie(name) {
+  const match = document.cookie
+    .split("; ")
+    .find((row) => row.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.split("=")[1]) : "";
+}
+
+async function request(path, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
+  const headers = { ...(options.headers || {}) };
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+    const csrf = getCookie("investtrack_csrf");
+    if (csrf) headers["X-CSRF-Token"] = csrf;
+  }
+
+  const res = await fetch(`${BASE_URL}${path}`, {
+    ...options,
+    headers,
+    credentials: "same-origin",
+  });
+
+  if (!res.ok) {
+    if (res.status === 401 && !path.startsWith("/auth/")) {
+      window.dispatchEvent(new Event("investtrack:session-expired"));
+    }
+    let message = `Request failed (${res.status})`;
+    try {
+      const data = await res.json();
+      if (typeof data.detail === "string") {
+        message = data.detail;
+      } else if (Array.isArray(data.detail)) {
+        message = data.detail
+          .map((err) => `${err.loc?.slice(1).join(".") || "field"}: ${err.msg}`)
+          .join("; ");
+      }
+    } catch {
+      // ignore json parse error
+    }
+    const err = new Error(message);
+    err.status = res.status;
+    const retryAfter = res.headers.get("Retry-After");
+    if (retryAfter) err.retryAfter = Number(retryAfter);
+    throw err;
+  }
+  if (res.status === 204) return null;
+  return res.json();
+}
+
+export const api = {
+  // Auth
+  getAuthMe: () => request("/auth/me"),
+  setupAccount: (payload) =>
+    request("/auth/setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  step1Login: (payload) =>
+    request("/auth/step1", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  step2SetPin: (payload) =>
+    request("/auth/step2/set-pin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  step2VerifyPin: (payload) =>
+    request("/auth/step2/verify-pin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  step3VerifyPassword: (payload) =>
+    request("/auth/step3", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  lockApp: () => request("/auth/lock", { method: "POST" }),
+  logout: () => request("/auth/logout", { method: "POST" }),
+  requestOtp: (payload) =>
+    request("/auth/forgot/request-otp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  forgotVerifyIdentity: (payload) =>
+    request("/auth/forgot/verify-identity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  resetPassword: (payload) =>
+    request("/auth/reset/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  resetPin: (payload) =>
+    request("/auth/reset/pin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  changePassword: (payload) =>
+    request("/auth/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  changePin: (payload) =>
+    request("/auth/change-pin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  // Portfolio & Assets
+  getPortfolioSummary: (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") qs.set(k, v);
+    });
+    const query = qs.toString();
+    return request(`/portfolio/summary${query ? `?${query}` : ""}`);
+  },
+
+  listInvestments: (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") qs.set(k, v);
+    });
+    const query = qs.toString();
+    return request(`/investments${query ? `?${query}` : ""}`);
+  },
+
+  getInvestment: (id) => request(`/investments/${id}`),
+
+  createInvestment: (payload) =>
+    request("/investments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  updateInvestment: (id, payload) =>
+    request(`/investments/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  quickUpdateValue: (id, payload) =>
+    request(`/investments/${id}/value`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteInvestment: (id) =>
+    request(`/investments/${id}`, { method: "DELETE" }),
+
+  listTransactions: (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") qs.set(k, v);
+    });
+    const query = qs.toString();
+    return request(`/transactions${query ? `?${query}` : ""}`);
+  },
+
+  createTransaction: (payload) =>
+    request("/transactions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  updateTransaction: (id, payload) =>
+    request(`/transactions/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteTransaction: (id) =>
+    request(`/transactions/${id}`, { method: "DELETE" }),
+
+  importTransactionsCsv: (file) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request("/data/transactions/csv", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  downloadEncryptedBackup: async (password) => {
+    const csrf = getCookie("investtrack_csrf");
+    const res = await fetch(`${BASE_URL}/data/backup`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+      },
+      credentials: "same-origin",
+      body: JSON.stringify({ password }),
+    });
+    if (!res.ok) {
+      let msg = `Backup failed (${res.status})`;
+      try {
+        const d = await res.json();
+        if (d.detail) msg = typeof d.detail === "string" ? d.detail : msg;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `investtrack_backup_${new Date().toISOString().slice(0, 10)}.enc`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+
+  restoreBackup: (file, backupPassword, accountPassword) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("backup_password", backupPassword);
+    form.append("account_password", accountPassword);
+    return request("/data/restore", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  getAlerts: () => request("/alerts"),
+
+  dismissAlert: (investmentId, alertType) =>
+    request(`/alerts/${investmentId}/${alertType}/dismiss`, {
+      method: "POST",
+    }),
+
+  snoozeAlert: (investmentId, alertType, days = 7) =>
+    request(`/alerts/${investmentId}/${alertType}/snooze`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ days }),
+    }),
+};

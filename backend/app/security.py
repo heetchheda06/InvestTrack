@@ -1,0 +1,298 @@
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import re
+import secrets
+import smtplib
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from typing import Any, Optional
+
+import jwt
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy.orm import Session
+
+from .database import BASE_DIR, get_db
+from .models import User
+
+logger = logging.getLogger("investtrack.security")
+
+_ph = PasswordHasher()
+
+SESSION_COOKIE_NAME = "investtrack_session"
+CSRF_COOKIE_NAME = "investtrack_csrf"
+SESSION_MINUTES = 30
+STEP_TOKEN_MINUTES = 5
+MAX_FAILED_ATTEMPTS = 5
+LOCKOUT_MINUTES = 15
+OTP_EXPIRY_MINUTES = 10
+
+
+def _load_secret_key() -> str:
+    env_key = os.getenv("INVESTTRACK_SECRET_KEY")
+    if env_key and len(env_key) >= 16:
+        return env_key
+    secret_file = os.path.join(BASE_DIR, ".secret_key")
+    if os.path.isfile(secret_file):
+        with open(secret_file, "r", encoding="utf-8") as f:
+            val = f.read().strip()
+            if val:
+                return val
+    generated = secrets.token_urlsafe(48)
+    try:
+        with open(secret_file, "w", encoding="utf-8") as f:
+            f.write(generated)
+    except OSError:
+        pass
+    return generated
+
+
+SECRET_KEY = _load_secret_key()
+JWT_ALGORITHM = "HS256"
+
+
+def hash_secret(plain: str) -> str:
+    return _ph.hash(plain)
+
+
+def verify_secret(plain: str, hashed: Optional[str]) -> bool:
+    if not hashed or not plain:
+        return False
+    try:
+        return _ph.verify(hashed, plain)
+    except (VerifyMismatchError, Exception):
+        return False
+
+
+def validate_strong_password(password: str) -> None:
+    if len(password) < 10:
+        raise ValueError("Password must be at least 10 characters long.")
+    if not re.search(r"[A-Z]", password):
+        raise ValueError("Password must include at least one uppercase letter.")
+    if not re.search(r"[a-z]", password):
+        raise ValueError("Password must include at least one lowercase letter.")
+    if not re.search(r"\d", password):
+        raise ValueError("Password must include at least one number.")
+    if not re.search(r"[^A-Za-z0-9]", password):
+        raise ValueError("Password must include at least one symbol.")
+
+
+def validate_pin(pin: str) -> None:
+    if not re.fullmatch(r"\d{4,6}", pin):
+        raise ValueError("PIN must be 4 to 6 digits.")
+    if len(set(pin)) == 1:
+        raise ValueError("PIN cannot be all identical digits.")
+    # Reject ascending or descending sequences like 1234, 4321, 123456
+    diffs = [int(pin[i + 1]) - int(pin[i]) for i in range(len(pin) - 1)]
+    if all(d == 1 for d in diffs) or all(d == -1 for d in diffs):
+        raise ValueError("PIN cannot be sequential digits (e.g. 1234 or 4321).")
+    # Reject repeating 2-digit patterns like 1212, 0101
+    if len(pin) % 2 == 0 and pin == pin[:2] * (len(pin) // 2):
+        raise ValueError("PIN is too predictable (repeating pattern).")
+
+
+def generate_recovery_codes(count: int = 8) -> list[str]:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    codes = []
+    for _ in range(count):
+        part1 = "".join(secrets.choice(alphabet) for _ in range(4))
+        part2 = "".join(secrets.choice(alphabet) for _ in range(4))
+        codes.append(f"{part1}-{part2}")
+    return codes
+
+
+def generate_otp() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def mask_email(email: str) -> str:
+    if "@" not in email:
+        return mask_username(email)
+    local, domain = email.split("@", 1)
+    if len(local) <= 2:
+        masked_local = local[0] + "***"
+    else:
+        masked_local = local[:2] + "***"
+    return f"{masked_local}@{domain}"
+
+
+def mask_username(username: str) -> str:
+    if len(username) <= 2:
+        return username[0] + "***"
+    return username[:2] + "***"
+
+
+def create_step_token(user_id: int, step: str, needs_pin_setup: bool = False) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(user_id),
+        "step": step,
+        "needs_pin_setup": needs_pin_setup,
+        "iat": now,
+        "exp": now + timedelta(minutes=STEP_TOKEN_MINUTES),
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def decode_step_token(token: str, expected_step: str) -> dict[str, Any]:
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[JWT_ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Login step expired. Please start again.",
+        )
+    except jwt.InvalidTokenError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid step token.",
+        )
+    if payload.get("step") != expected_step:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid login step order.",
+        )
+    return payload
+
+
+def create_session_token(user_id: int) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(user_id),
+        "step": "authenticated",
+        "iat": now,
+        "exp": now + timedelta(minutes=SESSION_MINUTES),
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def decode_session_token(token: str) -> Optional[dict[str, Any]]:
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        if payload.get("step") != "authenticated":
+            return None
+        return payload
+    except jwt.InvalidTokenError:
+        return None
+
+
+def get_current_user(
+    request: Request, db: Session = Depends(get_db)
+) -> User:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+    payload = decode_session_token(token)
+    if not payload or not payload.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired or invalid. Please sign in again.",
+        )
+    user = db.query(User).filter(User.id == int(payload["sub"])).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session invalid.",
+        )
+    return user
+
+
+def verify_csrf(request: Request) -> None:
+    cookie_csrf = request.cookies.get(CSRF_COOKIE_NAME)
+    header_csrf = request.headers.get("X-CSRF-Token")
+    if not cookie_csrf or not header_csrf or not secrets.compare_digest(
+        cookie_csrf, header_csrf
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="CSRF validation failed.",
+        )
+
+
+def require_authenticated_session(
+    request: Request, user: User = Depends(get_current_user)
+) -> User:
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        verify_csrf(request)
+    return user
+
+
+def send_otp_email(to_email: str, otp: str, purpose: str) -> None:
+    smtp_host = os.getenv("SMTP_HOST")
+    if not smtp_host:
+        # Dev mode fallback: print to server console (never log passwords/PINs)
+        print(f"[DEV OTP] Purpose={purpose} To={to_email} Code={otp} (valid {OTP_EXPIRY_MINUTES}m)")
+        return
+
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user = os.getenv("SMTP_USER", "")
+    smtp_pass = os.getenv("SMTP_PASSWORD", "")
+    smtp_from = os.getenv("SMTP_FROM", smtp_user or "noreply@investtrack.local")
+
+    msg = EmailMessage()
+    msg["Subject"] = f"InvestTrack Verification Code ({purpose.replace('_', ' ').title()})"
+    msg["From"] = smtp_from
+    msg["To"] = to_email
+    msg.set_content(
+        f"Your InvestTrack 6-digit verification code is: {otp}\n\n"
+        f"It expires in {OTP_EXPIRY_MINUTES} minutes and can only be used once.\n"
+        f"If you did not request this, ignore this email."
+    )
+
+    with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+        server.starttls()
+        if smtp_user:
+            server.login(smtp_user, smtp_pass)
+        server.send_message(msg)
+
+
+def _derive_backup_key(password: str, salt: bytes) -> bytes:
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=salt,
+        iterations=390_000,
+    )
+    return kdf.derive(password.encode("utf-8"))
+
+
+def encrypt_backup_bytes(plaintext: bytes, password: str) -> bytes:
+    salt = secrets.token_bytes(16)
+    nonce = secrets.token_bytes(12)
+    key = _derive_backup_key(password, salt)
+    aesgcm = AESGCM(key)
+    ciphertext = aesgcm.encrypt(nonce, plaintext, None)
+    envelope = {
+        "format": "investtrack-encrypted-backup",
+        "version": 1,
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "nonce": base64.b64encode(nonce).decode("ascii"),
+        "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
+    }
+    return json.dumps(envelope).encode("utf-8")
+
+
+def decrypt_backup_bytes(encrypted_bytes: bytes, password: str) -> bytes:
+    try:
+        envelope = json.loads(encrypted_bytes.decode("utf-8"))
+        if envelope.get("format") != "investtrack-encrypted-backup":
+            raise ValueError("Unsupported backup format.")
+        salt = base64.b64decode(envelope["salt"])
+        nonce = base64.b64decode(envelope["nonce"])
+        ciphertext = base64.b64decode(envelope["ciphertext"])
+        key = _derive_backup_key(password, salt)
+        aesgcm = AESGCM(key)
+        return aesgcm.decrypt(nonce, ciphertext, None)
+    except Exception as exc:
+        raise ValueError(f"Unable to decrypt backup (wrong password or corrupted file): {exc}")

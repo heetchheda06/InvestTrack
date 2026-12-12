@@ -1,0 +1,75 @@
+:root {
+  /* Palette - Light */
+  --bg: #f6f6f4;
+  --surface: #ffffff;
+  --surface-alt: #f2f3f7;
+  --surface-glass: rgba(255, 255, 255, 0.82);
+  --border: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.14);
+  --text: #0f172a;
+  --text-muted: #64748b;
+
+  /* Brand Primary (Indigo -> Violet) */
+  --primary: #6366f1;
+  --primary-end: #8b5cf6;
+  --primary-hover: #4f46e5;
+  --primary-gradient: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+  --primary-soft: rgba(99, 102, 241, 0.1);
+  --primary-glow: 0 8px 20px -4px rgba(99, 102, 241, 0.35);
+
+  /* Semantic */
+  --gain: #10b981;
+  --gain-soft: rgba(16, 185, 129, 0.12);
+  --loss: #f43f5e;
+  --loss-soft: rgba(244, 63, 94, 0.12);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.12);
+
+  /* Asset Type Accents */
+  --asset-stock: #6366f1;
+  --asset-mf: #14b8a6;
+  --asset-crypto: #f97316;
+  --asset-gold: #f59e0b;
+  --asset-fd: #0ea5e9;
+  --asset-lic: #f43f5e;
+  --asset-other: #64748b;
+
+  /* Elevation & Shape */
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -4px rgba(15, 23, 42, 0.05);
+  --shadow-hover: 0 4px 12px rgba(15, 23, 42, 0.06), 0 16px 32px -6px rgba(99, 102, 241, 0.12);
+  --radius-sm: 10px;
+  --radius: 16px;
+  --radius-lg: 20px;
+
+  /* Typography */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+[data-theme="dark"] {
+  --bg: #0b0f1a;
+  --surface: #131a2a;
+  --surface-alt: #1b2438;
+  --surface-glass: rgba(19, 26, 42, 0.82);
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text: #f1f5f9;
+  --text-muted: #94a3b8;
+
+  --primary: #818cf8;
+  --primary-end: #a78bfa;
+  --primary-hover: #6366f1;
+  --primary-gradient: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+  --primary-soft: rgba(129, 140, 248, 0.15);
+  --primary-glow: 0 0 24px rgba(99, 102, 241, 0.35);
+
+  --gain: #34d399;
+  --gain-soft: rgba(52, 211, 153, 0.14);
+  --loss: #fb7185;
+  --loss-soft: rgba(251, 113, 133, 0.14);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.14);
+
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 10px 28px -6px rgba(0, 0, 0, 0.45);
+  --shadow-hover: 0 6px 16px rgba(0, 0, 0, 0.35), 0 16px 36px -6px rgba(99, 102, 241, 0.2);
+}

@@ -1,0 +1,421 @@
+import { useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { ArrowLeft, Check, Edit2, Plus, Trash2 } from "lucide-react";
+import { api } from "../api/client";
+import { AssetAvatar, AssetTypeBadge } from "../components/AssetBadge";
+import ConfirmModal from "../components/ConfirmModal";
+import InvestmentModal from "../components/InvestmentModal";
+import { DashboardSkeleton } from "../components/Skeleton";
+import { useToast } from "../components/ToastContext";
+import TransactionModal from "../components/TransactionModal";
+import {
+  TRANSACTION_TYPE_MAP,
+  UNIT_BASED_TYPES,
+  formatDate,
+  formatINR,
+  formatSignedINR,
+  formatSignedPct,
+  formatTrendPct,
+  pnlClass,
+} from "../utils/format";
+
+export default function InvestmentDetail() {
+  const { id } = useParams();
+  const { showToast } = useToast();
+  const [inv, setInv] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const [quickVal, setQuickVal] = useState("");
+  const [quickSaving, setQuickSaving] = useState(false);
+  const [quickMsg, setQuickMsg] = useState("");
+
+  const [editOpen, setEditOpen] = useState(false);
+  const [txModalOpen, setTxModalOpen] = useState(false);
+  const [editingTx, setEditingTx] = useState(null);
+  const [deletingTx, setDeletingTx] = useState(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
+
+  const loadDetail = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await api.getInvestment(id);
+      setInv(data);
+      const isUnit = UNIT_BASED_TYPES.has(data.asset_type);
+      setQuickVal(
+        isUnit ? data.current_price ?? "" : data.current_value ?? ""
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadDetail();
+  }, [id]);
+
+  const handleQuickUpdate = async (e) => {
+    e.preventDefault();
+    setQuickMsg("");
+    if (quickVal === "" || Number(quickVal) < 0) {
+      setError("Enter a valid non-negative number.");
+      return;
+    }
+    setQuickSaving(true);
+    setError("");
+    try {
+      const isUnit = UNIT_BASED_TYPES.has(inv.asset_type);
+      await api.quickUpdateValue(
+        inv.id,
+        isUnit
+          ? { current_price: Number(quickVal) }
+          : { current_value: Number(quickVal) }
+      );
+      setQuickMsg("Updated!");
+      showToast("Value updated.");
+      window.dispatchEvent(new Event("investtrack:alerts-updated"));
+      await loadDetail();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setQuickSaving(false);
+    }
+  };
+
+  const confirmDeleteTx = async () => {
+    if (!deletingTx) return;
+    setDeleteLoading(true);
+    try {
+      await api.deleteTransaction(deletingTx.id);
+      setDeletingTx(null);
+      showToast("Transaction deleted.");
+      window.dispatchEvent(new Event("investtrack:alerts-updated"));
+      loadDetail();
+    } catch (err) {
+      setError(err.message);
+      setDeletingTx(null);
+    } finally {
+      setDeleteLoading(false);
+    }
+  };
+
+  if (loading) return <DashboardSkeleton />;
+  if (error && !inv) return <div className="alert-banner alert-error">{error}</div>;
+  if (!inv) return null;
+
+  const isUnit = UNIT_BASED_TYPES.has(inv.asset_type);
+  const m = inv.metrics;
+
+  return (
+    <div className="page-enter">
+      <div style={{ marginBottom: "0.75rem" }}>
+        <Link to="/investments" className="btn btn-ghost btn-sm">
+          <ArrowLeft size={15} /> Back to Investments
+        </Link>
+      </div>
+
+      <div className="page-header">
+        <div className="inv-cell" style={{ gap: "1rem" }}>
+          <AssetAvatar assetType={inv.asset_type} size={22} />
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
+              <h1 className="page-title">{inv.name}</h1>
+              <AssetTypeBadge assetType={inv.asset_type} />
+              <span
+                className={`badge ${
+                  inv.status === "closed"
+                    ? "badge-neutral"
+                    : inv.status === "matured"
+                    ? "badge-warn"
+                    : "badge-gain"
+                }`}
+                style={{ textTransform: "capitalize" }}
+              >
+                {inv.status || "active"}
+              </span>
+            </div>
+            <p className="page-subtitle">
+              {[inv.symbol, inv.platform].filter(Boolean).join(" • ") || "Personal holding"}
+            </p>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          <button className="btn btn-secondary" onClick={() => setEditOpen(true)}>
+            <Edit2 size={15} /> Edit Details
+          </button>
+          <button
+            className="btn btn-primary"
+            onClick={() => {
+              setEditingTx(null);
+              setTxModalOpen(true);
+            }}
+          >
+            <Plus size={16} /> Add Transaction
+          </button>
+        </div>
+      </div>
+
+      {error && <div className="alert-banner alert-error">{error}</div>}
+
+      {/* Stats */}
+      <div className="kpi-grid">
+        <div className="card">
+          <div className="kpi-label">Total Invested</div>
+          <div className="kpi-value">{formatINR(m.total_invested)}</div>
+          <div className="kpi-sub">Returned: {formatINR(m.total_returned)}</div>
+        </div>
+
+        <div className="card">
+          <div className="kpi-label">Current Value</div>
+          <div className="kpi-value">{formatINR(m.current_value)}</div>
+          <div className="kpi-sub">
+            {isUnit
+              ? `${m.units_held} units @ avg ${formatINR(m.average_buy_price)}`
+              : `Cost basis: ${formatINR(m.cost_basis)}`}
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="kpi-label">Total P&amp;L</div>
+          <div className={`kpi-value ${pnlClass(m.total_pnl)}`}>
+            {formatSignedINR(m.total_pnl)}
+          </div>
+          <div className="kpi-sub">
+            Realised {formatSignedINR(m.realised_pnl)} • Unrealised{" "}
+            {formatSignedINR(m.unrealised_pnl)}
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="kpi-label">Return % / XIRR</div>
+          <div className={`kpi-value ${pnlClass(m.return_pct)}`}>
+            {formatTrendPct(m.return_pct)}
+          </div>
+          <div className="kpi-sub">
+            XIRR: {m.xirr !== null ? formatSignedPct(m.xirr) : "—"}
+          </div>
+        </div>
+      </div>
+
+      {/* Quick Update Price / Value + Details */}
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-title">
+            Quick Update {isUnit ? "Current Price / NAV" : "Current Value"}
+          </div>
+          <form
+            onSubmit={handleQuickUpdate}
+            style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap" }}
+          >
+            <input
+              className="input"
+              type="number"
+              step="any"
+              min="0"
+              style={{ flex: "1 1 180px" }}
+              placeholder={isUnit ? "Enter current price (₹)" : "Enter current value (₹)"}
+              value={quickVal}
+              onChange={(e) => setQuickVal(e.target.value)}
+            />
+            <button type="submit" className="btn btn-primary" disabled={quickSaving}>
+              <Check size={15} /> {quickSaving ? "Updating..." : "Update"}
+            </button>
+            {quickMsg && (
+              <span className="text-gain" style={{ fontSize: "0.85rem", fontWeight: 600 }}>
+                {quickMsg}
+              </span>
+            )}
+          </form>
+        </div>
+
+        <div className="card">
+          <div className="card-title">Asset Details</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.86rem" }}>
+            {inv.interest_rate !== null && (
+              <div>
+                <span className="text-muted">Interest Rate:</span>{" "}
+                <strong>{inv.interest_rate}% p.a.</strong>
+              </div>
+            )}
+            {inv.start_date && (
+              <div>
+                <span className="text-muted">Start Date:</span>{" "}
+                <strong>{formatDate(inv.start_date)}</strong>
+              </div>
+            )}
+            {inv.maturity_date && (
+              <div>
+                <span className="text-muted">Maturity Date:</span>{" "}
+                <strong>{formatDate(inv.maturity_date)}</strong>
+              </div>
+            )}
+            {inv.policy_number && (
+              <div>
+                <span className="text-muted">Policy No:</span>{" "}
+                <strong>{inv.policy_number}</strong>
+              </div>
+            )}
+            {inv.sum_assured !== null && (
+              <div>
+                <span className="text-muted">Sum Assured:</span>{" "}
+                <strong>{formatINR(inv.sum_assured)}</strong>
+              </div>
+            )}
+            {inv.premium_frequency && (
+              <div>
+                <span className="text-muted">Premium Freq:</span>{" "}
+                <strong style={{ textTransform: "capitalize" }}>{inv.premium_frequency}</strong>
+              </div>
+            )}
+            {inv.notes && (
+              <div style={{ gridColumn: "1 / -1" }}>
+                <span className="text-muted">Notes:</span> {inv.notes}
+              </div>
+            )}
+            {!inv.interest_rate &&
+              !inv.start_date &&
+              !inv.maturity_date &&
+              !inv.policy_number &&
+              !inv.notes && (
+                <span className="text-muted">No additional metadata recorded.</span>
+              )}
+          </div>
+        </div>
+      </div>
+
+      {/* Transaction History */}
+      <div className="card" style={{ padding: 0 }}>
+        <div
+          style={{
+            padding: "1rem 1.2rem",
+            borderBottom: "1px solid var(--border)",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <h3 style={{ fontSize: "1rem", fontWeight: 600 }}>
+            Transaction History ({inv.transactions.length})
+          </h3>
+        </div>
+        {inv.transactions.length === 0 ? (
+          <div style={{ padding: "2rem", textAlign: "center" }}>
+            <p className="text-muted" style={{ marginBottom: "0.75rem" }}>
+              No transactions recorded for this investment yet.
+            </p>
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                setEditingTx(null);
+                setTxModalOpen(true);
+              }}
+            >
+              <Plus size={14} /> Add First Transaction
+            </button>
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Type</th>
+                  <th className="text-right">Qty</th>
+                  <th className="text-right">Price</th>
+                  <th className="text-right">Amount</th>
+                  <th className="text-right">Fees</th>
+                  <th>Notes</th>
+                  <th className="text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {inv.transactions.map((tx) => {
+                  const meta = TRANSACTION_TYPE_MAP[tx.type];
+                  const isInflow = meta?.direction === "inflow";
+                  return (
+                    <tr key={tx.id}>
+                      <td>{formatDate(tx.date)}</td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            isInflow ? "badge-gain" : "badge-neutral"
+                          }`}
+                        >
+                          {meta?.label || tx.type}
+                        </span>
+                      </td>
+                      <td className="text-right">
+                        {tx.quantity !== null ? tx.quantity : "—"}
+                      </td>
+                      <td className="text-right">
+                        {tx.price !== null ? formatINR(tx.price) : "—"}
+                      </td>
+                      <td className="text-right" style={{ fontWeight: 600 }}>
+                        {formatINR(tx.amount)}
+                      </td>
+                      <td className="text-right">{formatINR(tx.fees)}</td>
+                      <td className="text-muted">{tx.notes || "—"}</td>
+                      <td className="text-right">
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            setEditingTx(tx);
+                            setTxModalOpen(true);
+                          }}
+                          title="Edit"
+                        >
+                          <Edit2 size={14} />
+                        </button>
+                        <button
+                          className="btn btn-ghost btn-sm text-loss"
+                          onClick={() => setDeletingTx(tx)}
+                          title="Delete"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <InvestmentModal
+        open={editOpen}
+        initial={inv}
+        onClose={() => setEditOpen(false)}
+        onSaved={() => {
+          setEditOpen(false);
+          loadDetail();
+        }}
+      />
+
+      <TransactionModal
+        open={txModalOpen}
+        initial={editingTx}
+        fixedInvestmentId={inv.id}
+        onClose={() => setTxModalOpen(false)}
+        onSaved={() => {
+          setTxModalOpen(false);
+          loadDetail();
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(deletingTx)}
+        title="Delete Transaction"
+        message="Are you sure you want to delete this transaction?"
+        loading={deleteLoading}
+        onConfirm={confirmDeleteTx}
+        onCancel={() => setDeletingTx(null)}
+      />
+    </div>
+  );
+}

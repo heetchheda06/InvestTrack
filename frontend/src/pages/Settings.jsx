@@ -1,0 +1,254 @@
+import { useRef, useState } from "react";
+import { Download, KeyRound, Lock, Shield, Upload } from "lucide-react";
+import { api } from "../api/client";
+import { PasswordInput } from "../components/AuthWidgets";
+import { useToast } from "../components/ToastContext";
+
+export default function Settings({ user }) {
+  const { showToast } = useToast();
+
+  // Change password
+  const [curPw, setCurPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [pwSaving, setPwSaving] = useState(false);
+
+  // Change PIN
+  const [curPin, setCurPin] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [pinSaving, setPinSaving] = useState(false);
+
+  // Encrypted Backup
+  const [backupPw, setBackupPw] = useState("");
+  const [backupLoading, setBackupLoading] = useState(false);
+
+  // Encrypted Restore
+  const [restoreFile, setRestoreFile] = useState(null);
+  const [restoreBackupPw, setRestoreBackupPw] = useState("");
+  const [restoreAccountPw, setRestoreAccountPw] = useState("");
+  const [restoreLoading, setRestoreLoading] = useState(false);
+  const fileInputRef = useRef(null);
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    setPwSaving(true);
+    try {
+      await api.changePassword({ current_password: curPw, new_password: newPw });
+      setCurPw("");
+      setNewPw("");
+      showToast("Password updated.");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setPwSaving(false);
+    }
+  };
+
+  const handleChangePin = async (e) => {
+    e.preventDefault();
+    setPinSaving(true);
+    try {
+      await api.changePin({ current_pin: curPin, new_pin: newPin });
+      setCurPin("");
+      setNewPin("");
+      showToast("PIN updated.");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setPinSaving(false);
+    }
+  };
+
+  const handleEncryptedBackup = async (e) => {
+    e.preventDefault();
+    if (backupPw.length < 8) {
+      showToast("Backup password must be at least 8 characters.", "error");
+      return;
+    }
+    setBackupLoading(true);
+    try {
+      await api.downloadEncryptedBackup(backupPw);
+      setBackupPw("");
+      showToast("Encrypted backup downloaded.");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setBackupLoading(false);
+    }
+  };
+
+  const handleEncryptedRestore = async (e) => {
+    e.preventDefault();
+    if (!restoreFile) {
+      showToast("Select an encrypted .enc backup file.", "error");
+      return;
+    }
+    if (
+      !window.confirm(
+        "Restoring a backup will replace all current investments and transactions. Continue?"
+      )
+    ) {
+      return;
+    }
+    setRestoreLoading(true);
+    try {
+      const res = await api.restoreBackup(
+        restoreFile,
+        restoreBackupPw,
+        restoreAccountPw
+      );
+      setRestoreFile(null);
+      setRestoreBackupPw("");
+      setRestoreAccountPw("");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      showToast(
+        `Restored ${res.restored_investments} investments and ${res.restored_transactions} transactions.`
+      );
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setRestoreLoading(false);
+    }
+  };
+
+  return (
+    <div className="page-enter">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Security &amp; Settings</h1>
+          <p className="page-subtitle">
+            Signed in as <strong>{user?.name}</strong> ({user?.email})
+          </p>
+        </div>
+      </div>
+
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-title">
+            <span>Change Password</span>
+            <Lock size={16} className="text-muted" />
+          </div>
+          <form onSubmit={handleChangePassword} className="auth-form">
+            <div className="form-group">
+              <label className="form-label">Current Password</label>
+              <PasswordInput value={curPw} onChange={setCurPw} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">New Password</label>
+              <PasswordInput
+                value={newPw}
+                onChange={setNewPw}
+                autoComplete="new-password"
+                showStrength
+              />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={pwSaving}>
+              {pwSaving ? "Updating..." : "Update Password"}
+            </button>
+          </form>
+        </div>
+
+        <div className="card">
+          <div className="card-title">
+            <span>Change Security PIN</span>
+            <KeyRound size={16} className="text-muted" />
+          </div>
+          <form onSubmit={handleChangePin} className="auth-form">
+            <div className="form-group">
+              <label className="form-label">Current PIN (4–6 digits)</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                className="input"
+                required
+                value={curPin}
+                onChange={(e) => setCurPin(e.target.value.replace(/\D/g, ""))}
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label">New PIN (4–6 digits)</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                className="input"
+                required
+                value={newPin}
+                onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))}
+              />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={pinSaving}>
+              {pinSaving ? "Updating..." : "Update PIN"}
+            </button>
+          </form>
+        </div>
+      </div>
+
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-title">
+            <span>Encrypted Backup</span>
+            <Shield size={16} className="text-muted" />
+          </div>
+          <p className="text-muted" style={{ fontSize: "0.86rem", marginBottom: "0.9rem" }}>
+            Your portfolio data is encrypted with AES-256-GCM before download.
+          </p>
+          <form onSubmit={handleEncryptedBackup} className="auth-form">
+            <div className="form-group">
+              <label className="form-label">Backup Encryption Password (min 8 chars)</label>
+              <PasswordInput
+                value={backupPw}
+                onChange={setBackupPw}
+                placeholder="Choose a strong backup password"
+                autoComplete="new-password"
+              />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={backupLoading}>
+              <Download size={15} />{" "}
+              {backupLoading ? "Encrypting..." : "Download Encrypted Backup"}
+            </button>
+          </form>
+        </div>
+
+        <div className="card">
+          <div className="card-title">
+            <span>Restore Encrypted Backup</span>
+            <Upload size={16} className="text-muted" />
+          </div>
+          <form onSubmit={handleEncryptedRestore} className="auth-form">
+            <div className="form-group">
+              <label className="form-label">Backup File (.enc)</label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".enc"
+                className="input"
+                onChange={(e) => setRestoreFile(e.target.files?.[0] || null)}
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Backup Decryption Password</label>
+              <PasswordInput
+                value={restoreBackupPw}
+                onChange={setRestoreBackupPw}
+                placeholder="Password used when creating backup"
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Confirm Account Password</label>
+              <PasswordInput
+                value={restoreAccountPw}
+                onChange={setRestoreAccountPw}
+                placeholder="Your InvestTrack account password"
+              />
+            </div>
+            <button type="submit" className="btn btn-danger" disabled={restoreLoading}>
+              <Upload size={15} />{" "}
+              {restoreLoading ? "Restoring..." : "Re-authenticate & Restore"}
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}

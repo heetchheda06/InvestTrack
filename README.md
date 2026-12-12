@@ -1,0 +1,159 @@
+# InvestTrack
+
+A complete, single-user personal investment portfolio tracker built for Indian investors. All amounts are stored locally in SQLite and displayed in INR (`₹`) using Indian number formatting (e.g., `₹1,25,000`).
+
+## Features
+
+- **7 Asset Classes:** Stocks & ETFs, Mutual Funds (with SIPs), Crypto, Gold, Fixed Deposits (with quarterly-compounded accrual estimate), LIC / Insurance Policies, and Other (PPF, NPS, bonds, real estate).
+- **Accurate Calculations:** Pure-Python calculation engine (`backend/app/calculations.py`) supporting average-cost basis, realised/unrealised/total P&L, return %, XIRR (hidden as `—` if holding period < 30 days), and 90-day FD/LIC maturity & LIC premium due alerts.
+- **Dashboard:** Portfolio summary cards, asset allocation donut chart, monthly invested bar chart, top gainers & losers, and upcoming maturity/premium alerts.
+- **Investments & Detail Views:** Filter, search, sort, dynamic asset-specific forms, quick inline price/value updates, and full transaction history.
+- **Transactions & CSV:** Cross-portfolio transaction ledger with date/type/asset filters, CSV export, and CSV import (auto-creates missing investments).
+- **Local Data Safety:** All data stays in `backend/investtrack.db` with one-click JSON backup and restore.
+- **Light & Dark Mode:** Responsive UI that works on desktop and mobile.
+
+---
+
+## Tech Stack
+
+- **Backend:** Python, FastAPI, SQLAlchemy 2.0, SQLite, Pydantic v2
+- **Frontend:** React, Vite, React Router, Recharts, Custom CSS
+
+---
+
+## Setup & Run Instructions
+
+### 1. Backend Setup
+
+**Windows (PowerShell):**
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python seed.py
+```
+
+**macOS / Linux:**
+```bash
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python seed.py
+```
+
+### 2. Frontend Setup
+
+In a new terminal from the project root:
+
+```bash
+cd frontend
+npm install
+npm run build
+```
+
+### 3. Run the App (One Command)
+
+Once the frontend is built (`frontend/dist`), the FastAPI backend serves both the API and the React app:
+
+**Windows:**
+```powershell
+cd backend
+.\.venv\Scripts\uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+**macOS / Linux:**
+```bash
+cd backend
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Open **http://127.0.0.1:8000** in your browser.
+
+### Development Mode (Hot Reload)
+
+Run the backend on port `8000` and Vite dev server on port `5173` (proxying `/api` to `8000`):
+
+```bash
+# Terminal 1 (backend)
+uvicorn app.main:app --reload --port 8000
+
+# Terminal 2 (frontend)
+cd frontend
+npm run dev
+```
+
+Open **http://localhost:5173**.
+
+---
+
+## Running Tests
+
+**Windows / macOS / Linux (inside `backend/` with venv active):**
+```bash
+pytest -v
+```
+
+---
+
+## API Overview
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/api/health` | Health check |
+| `GET` | `/api/portfolio/summary` | Portfolio KPIs, allocation, gainers/losers, monthly chart, alerts |
+| `GET` | `/api/investments` | List investments (supports `asset_type`, `search`, `sort_by`, `sort_dir`) |
+| `POST` | `/api/investments` | Create investment |
+| `GET` | `/api/investments/{id}` | Get investment detail + metrics + transactions |
+| `PUT` | `/api/investments/{id}` | Update investment |
+| `PATCH` | `/api/investments/{id}/value` | Quick update `current_price` or `current_value` |
+| `DELETE` | `/api/investments/{id}` | Delete investment & its transactions |
+| `GET` | `/api/transactions` | List transactions (supports `start_date`, `end_date`, `type`, `investment_id`, `search`) |
+| `POST` | `/api/transactions` | Create transaction (`amount = quantity * price` if both provided) |
+| `PUT` | `/api/transactions/{id}` | Update transaction |
+| `DELETE` | `/api/transactions/{id}` | Delete transaction |
+| `GET` | `/api/alerts` | List active maturity, premium, and stale-price alerts |
+| `POST` | `/api/alerts/{id}/{type}/dismiss` | Dismiss an alert |
+| `POST` | `/api/alerts/{id}/{type}/snooze` | Snooze an alert for N days (default 7) |
+| `GET` | `/api/data/transactions/csv` | Export all transactions as CSV |
+| `POST` | `/api/data/transactions/csv` | Import transactions from CSV (auto-creates missing investments) |
+| `POST` | `/api/data/backup` | Download AES-256-GCM encrypted `.enc` backup |
+| `POST` | `/api/data/restore` | Re-authenticate and restore from encrypted `.enc` backup |
+| `GET/POST` | `/api/auth/*` | 3-step authentication, OTP/recovery reset, lock, logout, change password/PIN |
+
+---
+
+## Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `INVESTTRACK_SECRET_KEY` | Auto-generated in `backend/.secret_key` | Signing secret for JWT step & session tokens |
+| `INVESTTRACK_ALLOWED_ORIGINS` | `localhost:5173`, `localhost:8000` | Comma-separated CORS allowed origins |
+| `DATABASE_URL` | `sqlite:///backend/investtrack.db` | SQLAlchemy database URL |
+| `SMTP_HOST` | *(unset — dev mode)* | SMTP server host for sending 6-digit OTP emails |
+| `SMTP_PORT` | `587` | SMTP server port (STARTTLS) |
+| `SMTP_USER` | `""` | SMTP username |
+| `SMTP_PASSWORD` | `""` | SMTP password |
+| `SMTP_FROM` | `SMTP_USER` | Sender email address for OTP emails |
+
+When `SMTP_HOST` is not set, 6-digit OTP codes are printed to the backend server console (`[DEV OTP] ...`).
+
+---
+
+## Security Notes
+
+- **3-Step Authentication:** First-time setup creates the account and generates 8 one-time recovery codes. Every login requires Step 1 (email/username + password), Step 2 (4–6 digit PIN), and Step 3 (password confirmation) with short-lived server-validated step tokens.
+- **Hashing:** Passwords, PINs, OTPs, and recovery codes are hashed with Argon2 (unique salt per secret). Plaintext secrets are never stored or logged.
+- **Rate Limiting & Lockout:** 5 failed attempts at any step locks that step for 15 minutes (`HTTP 429` with `Retry-After`).
+- **Sessions & CSRF:** Final session JWTs (30-minute expiry + 30-minute inactivity auto-logout) are stored in `HttpOnly`, `SameSite=Lax` cookies, paired with `X-CSRF-Token` verification on mutating `/api/*` requests and strict security headers (`CSP`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`).
+- **Encrypted Backups:** Backups are encrypted with AES-256-GCM (PBKDF2-HMAC-SHA256 key derivation), and restoring requires re-entering your account password.
+
+---
+
+## Future Ideas
+
+- **Live Price Fetching:** Auto-refresh stock/ETF prices (NSE/BSE via Yahoo Finance), mutual fund NAVs (AMFI), and crypto prices on a schedule or button click.
+- **Goal Tracking:** Link investments to financial goals (e.g., Retirement, Home Down Payment, Emergency Fund) with target amounts and progress bars.
+- **Tax & Capital Gains Report:** Automated STCG/LTCG calculation for Indian equity and debt instruments by financial year (FY).
+- **PDF Export:** Generate clean monthly or annual portfolio statement PDFs for personal records or CA review.
