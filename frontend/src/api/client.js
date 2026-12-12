@@ -68,7 +68,7 @@ async function request(path, options = {}) {
 export const api = {
   // Auth
   getAuthMe: async () => {
-    const data = await request("/auth/me", { timeoutMs: 6000 });
+    const data = await request("/auth/me", { timeoutMs: 8000 });
     if (data?.csrf_token) memoryCsrfToken = data.csrf_token;
     return data;
   },

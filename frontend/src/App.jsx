@@ -2,9 +2,9 @@ import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { api } from "./api/client";
-import IntroLogo from "./components/IntroLogo";
 import Layout from "./components/Layout";
 import { ToastProvider } from "./components/ToastContext";
+import WealthLoader from "./components/WealthLoader";
 import { SceneProvider, useScene } from "./context/SceneContext";
 import Dashboard from "./pages/Dashboard";
 import InvestmentDetail from "./pages/InvestmentDetail";
@@ -55,7 +55,7 @@ function AnimatedRoutes({ user }) {
 function AppShell() {
   const { setSceneMode, setVaultStep } = useScene();
   const [authState, setAuthState] = useState({
-    loading: false,
+    phase: "loading", // "loading" | "done" | "error" | "ready"
     authenticated: false,
     needsSetup: true,
     user: null,
@@ -63,23 +63,30 @@ function AppShell() {
   });
 
   const checkAuth = useCallback(async () => {
+    const startTime = Date.now();
+    setAuthState((prev) => ({ ...prev, phase: "loading" }));
     try {
       const res = await api.getAuthMe();
+      const elapsed = Date.now() - startTime;
+      if (elapsed < 700) {
+        await new Promise((r) => setTimeout(r, 700 - elapsed));
+      }
       setAuthState({
-        loading: false,
+        phase: "done",
         authenticated: res.authenticated,
         needsSetup: res.needs_setup,
         user: res.user,
         lockState: null,
       });
+      setTimeout(() => {
+        setAuthState((prev) => ({ ...prev, phase: "ready" }));
+      }, 360);
     } catch {
-      setAuthState({
-        loading: false,
+      setAuthState((prev) => ({
+        ...prev,
+        phase: "error",
         authenticated: false,
-        needsSetup: true,
-        user: null,
-        lockState: null,
-      });
+      }));
     }
   }, []);
 
@@ -88,10 +95,10 @@ function AppShell() {
   }, [checkAuth]);
 
   useEffect(() => {
-    if (!authState.authenticated && !authState.loading) {
+    if (!authState.authenticated && authState.phase === "ready") {
       setSceneMode("login");
     }
-  }, [authState.authenticated, authState.loading, setSceneMode]);
+  }, [authState.authenticated, authState.phase, setSceneMode]);
 
   const handleLogout = useCallback(async () => {
     try {
@@ -157,17 +164,14 @@ function AppShell() {
 
   return (
     <div className="app-root">
-      <IntroLogo />
       <Suspense fallback={null}>
         <ThreeBackground />
       </Suspense>
       <div className="film-grain" aria-hidden="true" />
 
       <div className="ui-layer">
-        {authState.loading ? (
-          <div className="auth-shell">
-            <p className="text-muted">Checking security session...</p>
-          </div>
+        {authState.phase !== "ready" ? (
+          <WealthLoader status={authState.phase} onRetry={checkAuth} />
         ) : !authState.authenticated ? (
           <LoginFlow
             needsSetup={authState.needsSetup}
@@ -177,7 +181,7 @@ function AppShell() {
               setTimeout(() => {
                 setSceneMode("dashboard");
                 setAuthState({
-                  loading: false,
+                  phase: "ready",
                   authenticated: true,
                   needsSetup: false,
                   user,

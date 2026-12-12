@@ -1724,3 +1724,267 @@ tr:last-child td {
     grid-template-columns: 1fr;
   }
 }
+
+/* Finance-Themed WealthLoader */
+.wealth-loader-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
+  transition: opacity 0.32s ease, transform 0.32s ease;
+}
+
+.wealth-loader-exit {
+  opacity: 0;
+  transform: scale(1.03);
+}
+
+.wealth-loader-inner {
+  width: 100%;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 1.1rem;
+}
+
+.wealth-loader-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.wealth-loader-wordmark {
+  font-family: var(--font-display);
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.wealth-stage {
+  width: 280px;
+  height: 210px;
+  display: grid;
+  place-items: center;
+}
+
+.wealth-svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+@keyframes wlCoinDrop {
+  0% {
+    opacity: 0;
+    transform: translateY(-28px) scale(0.85);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  45% {
+    opacity: 1;
+    transform: translateY(42px) scale(0.92);
+  }
+  55%, 100% {
+    opacity: 0;
+    transform: translateY(48px) scale(0.75);
+  }
+}
+
+@keyframes wlBarGrow {
+  0%, 25% {
+    transform: scaleY(0.15);
+    opacity: 0.35;
+  }
+  55%, 85% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scaleY(0.25);
+    opacity: 0.4;
+  }
+}
+
+@keyframes wlLineDraw {
+  0%, 30% {
+    stroke-dashoffset: 260;
+    opacity: 0.3;
+  }
+  70%, 92% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 260;
+    opacity: 0.3;
+  }
+}
+
+@keyframes wlDotPulse {
+  0%, 30% {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  70%, 92% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+}
+
+@keyframes wlSparklePop {
+  0% {
+    opacity: 0;
+    transform: translate(238px, 44px) scale(0.4);
+  }
+  50% {
+    opacity: 1;
+    transform: translate(238px, 44px) scale(1.25);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(238px, 44px) scale(1.6);
+  }
+}
+
+.wl-coin-drop {
+  transform-origin: 81px 46px;
+  animation: wlCoinDrop 3.2s ease-in-out infinite;
+}
+
+.wl-bar {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: wlBarGrow 3.2s ease-in-out infinite;
+}
+
+.wl-bar.b2 { animation-delay: 0.1s; }
+.wl-bar.b3 { animation-delay: 0.2s; }
+.wl-bar.b4 { animation-delay: 0.3s; }
+
+.wl-growth-path {
+  stroke-dasharray: 260;
+  animation: wlLineDraw 3.2s ease-in-out infinite;
+}
+
+.wl-growth-dot {
+  transform-origin: 238px 44px;
+  animation: wlDotPulse 3.2s ease-in-out infinite;
+}
+
+.wl-sparkle {
+  opacity: 0;
+}
+
+.wealth-success .wl-growth-path {
+  animation: none;
+  stroke-dashoffset: 0;
+  opacity: 1;
+}
+
+.wealth-success .wl-sparkle {
+  animation: wlSparklePop 0.35s ease-out forwards;
+}
+
+.wealth-paused * {
+  animation-play-state: paused !important;
+}
+
+.wealth-progress-track {
+  width: 220px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+@keyframes wlProgressSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.wealth-progress-fill {
+  width: 45%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary), var(--highlight), var(--gain));
+  animation: wlProgressSlide 1.4s ease-in-out infinite;
+}
+
+.wealth-progress-fill.complete {
+  width: 100%;
+  animation: none;
+  transform: translateX(0);
+}
+
+.wealth-status-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0.38rem 1rem;
+  border-radius: 999px;
+  background: var(--surface-glass);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border-strong);
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--text);
+}
+
+@keyframes wlTextFade {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  15%, 85% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.wealth-status-text {
+  animation: wlTextFade 2s ease-in-out;
+}
+
+.wealth-error-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.wealth-error-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.95rem;
+  border-radius: 12px;
+  background: var(--loss-soft);
+  border: 1px solid var(--loss);
+  color: var(--loss);
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.wealth-tip {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-top: 0.25rem;
+}
