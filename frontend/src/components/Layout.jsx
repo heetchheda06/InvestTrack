@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { NavLink, useLocation } from "react-router-dom";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowLeftRight,
   Bell,
+  HardDriveDownload,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -14,20 +15,15 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api/client";
+import { useScene } from "../context/SceneContext";
 import AlertsPanel from "./AlertsPanel";
 
 export default function Layout({ children, onLock, onLogout }) {
   const location = useLocation();
-  const [theme, setTheme] = useState(
-    () => localStorage.getItem("investtrack_theme") || "light"
-  );
+  const navigate = useNavigate();
+  const { theme, toggleTheme } = useScene();
   const [alerts, setAlerts] = useState([]);
   const [bellOpen, setBellOpen] = useState(false);
-
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("investtrack_theme", theme);
-  }, [theme]);
 
   const loadAlerts = useCallback(async () => {
     try {
@@ -48,9 +44,10 @@ export default function Layout({ children, onLock, onLogout }) {
     return () => window.removeEventListener("investtrack:alerts-updated", handler);
   }, [loadAlerts]);
 
-  const toggleTheme = () => {
-    setTheme((prev) => (prev === "light" ? "dark" : "light"));
-  };
+  const hasCritical = alerts.some((a) => a.severity === "critical");
+  const hasWarn = alerts.some(
+    (a) => a.severity === "high" || a.severity === "medium"
+  );
 
   return (
     <div className="app-shell">
@@ -96,6 +93,14 @@ export default function Layout({ children, onLock, onLogout }) {
 
         <div className="topbar-actions">
           <button
+            className="btn btn-ghost btn-sm"
+            onClick={() => navigate("/settings")}
+            title="Encrypted Backup & Restore"
+            aria-label="Encrypted Backup & Restore"
+          >
+            <HardDriveDownload size={16} />
+          </button>
+          <button
             className="btn btn-secondary btn-sm"
             onClick={onLock}
             title="Lock app (require PIN)"
@@ -112,7 +117,13 @@ export default function Layout({ children, onLock, onLogout }) {
             Log out
           </button>
           <button
-            className="btn btn-ghost bell-btn"
+            className={`btn btn-ghost bell-btn ${
+              hasCritical
+                ? "bell-orb-critical"
+                : hasWarn
+                ? "bell-orb-warn"
+                : ""
+            }`}
             onClick={() => {
               loadAlerts();
               setBellOpen(true);
@@ -129,9 +140,9 @@ export default function Layout({ children, onLock, onLogout }) {
             className="btn btn-ghost"
             onClick={toggleTheme}
             aria-label="Toggle light/dark mode"
-            title={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+            title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
           >
-            {theme === "light" ? <Moon size={18} /> : <Sun size={18} />}
+            {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
           </button>
         </div>
       </header>

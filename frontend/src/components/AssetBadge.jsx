@@ -20,9 +20,14 @@ const ICON_MAP = {
   other: Briefcase,
 };
 
-export function AssetIcon({ assetType, size = 16 }) {
+export function AssetIcon({ assetType, size = 16, rotating = false }) {
   const Icon = ICON_MAP[assetType] || Wallet;
-  return <Icon size={size} />;
+  if (!rotating) return <Icon size={size} />;
+  return (
+    <span className="icon-3d-spin">
+      <Icon size={size} />
+    </span>
+  );
 }
 
 export function AssetAvatar({ assetType, size = 18 }) {

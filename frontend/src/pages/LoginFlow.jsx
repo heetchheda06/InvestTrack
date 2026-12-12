@@ -12,19 +12,14 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import { PasswordInput, PinKeypad } from "../components/AuthWidgets";
+import { useScene } from "../context/SceneContext";
 
 export default function LoginFlow({
   needsSetup,
   initialLockState = null,
   onAuthenticated,
 }) {
-  const [theme, setTheme] = useState(
-    () => localStorage.getItem("investtrack_theme") || "light"
-  );
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("investtrack_theme", theme);
-  }, [theme]);
+  const { theme, toggleTheme, setVaultStep, setPinLength, celebrate } = useScene();
 
   // step: 1 | 2 | 3 | "recovery_codes" | "forgot_password" | "forgot_pin" | "forgot_identity"
   const [view, setView] = useState(initialLockState ? 2 : 1);
@@ -35,6 +30,16 @@ export default function LoginFlow({
   useEffect(() => {
     setStep1Mode(needsSetup ? "signup" : "signin");
   }, [needsSetup]);
+
+  useEffect(() => {
+    if (view === 1 || view === 2 || view === 3) {
+      setVaultStep(view);
+    }
+  }, [view, setVaultStep]);
+
+  useEffect(() => {
+    setPinLength(pin.length);
+  }, [pin, setPinLength]);
 
   const [error, setError] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
@@ -181,6 +186,7 @@ export default function LoginFlow({
         password: confirmPassword,
       });
       setConfirmPassword("");
+      celebrate("coin");
       onAuthenticated(res.user);
     } catch (err) {
       handleApiError(err);
@@ -328,7 +334,7 @@ export default function LoginFlow({
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+              onClick={toggleTheme}
               aria-label="Toggle theme"
             >
               {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}

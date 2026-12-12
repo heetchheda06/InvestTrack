@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { motion } from "framer-motion";
 import { Edit2, Plus, Search, Trash2, Wallet } from "lucide-react";
 import { api } from "../api/client";
 import { AssetAvatar, AssetIcon, AssetTypeBadge } from "../components/AssetBadge";
@@ -217,9 +218,22 @@ export default function Investments() {
               onClick={() => selectTab(tab.value)}
               onKeyDown={(e) => handleTabKeyDown(e, idx)}
             >
-              {tab.value ? <AssetIcon assetType={tab.value} size={14} /> : <Wallet size={14} />}
-              <span>{tab.label}</span>
-              <span className="asset-tab-count">{count}</span>
+              {isActive && (
+                <motion.span
+                  layoutId="active-tab-pill"
+                  className="asset-tab-indicator"
+                  transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                />
+              )}
+              <span className="asset-tab-content">
+                {tab.value ? (
+                  <AssetIcon assetType={tab.value} size={14} rotating={isActive} />
+                ) : (
+                  <Wallet size={14} />
+                )}
+                <span>{tab.label}</span>
+                <span className="asset-tab-count">{count}</span>
+              </span>
             </button>
           );
         })}

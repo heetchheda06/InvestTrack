@@ -151,6 +151,18 @@ When `SMTP_HOST` is not set, 6-digit OTP codes are printed to the backend server
 
 ---
 
+## 3D Architecture & Performance
+
+- **Layered Canvas (`ThreeBackground.jsx`):** A fixed, `pointer-events: none` WebGL canvas renders behind the frosted-glass HTML UI (`z-index: 0` vs `z-index: 2`), lazy-loaded via `React.lazy`. It hosts `AmbientField.jsx` (instanced drifting particles + low-poly rings) and `VaultScene.jsx` (3-step login vault dial & door).
+- **Interactive Dashboard Hero (`PortfolioHero3D.jsx`):** A dedicated lazy-loaded 3D stage with a central glass portfolio core and 7 orbiting asset-type planets sized by allocation. Supports drag-to-rotate with inertia, hover tooltips, and click-to-filter.
+- **Disabling Effects:** Toggle **Reduce effects** in **Settings** (persisted in `localStorage`) or enable OS-level `prefers-reduced-motion` to switch to a static CSS gradient background with zero WebGL rendering, tilt, or confetti.
+- **Performance Tips:**
+  - Auto-detected quality tiers (`high`, `medium`, `low`) cap DPR at `2`, reduce instanced particle counts on lower-core/mobile devices, and disable `<EffectComposer>` postprocessing on mobile/low-end hardware.
+  - Frame loops automatically pause (`frameloop="never"`) when the browser tab is hidden (`visibilitychange`) or when `PortfolioHero3D` scrolls out of view (`IntersectionObserver`).
+  - Devices without WebGL automatically fall back to the CSS gradient theme and interactive 2D asset pills.
+
+---
+
 ## Future Ideas
 
 - **Live Price Fetching:** Auto-refresh stock/ETF prices (NSE/BSE via Yahoo Finance), mutual fund NAVs (AMFI), and crypto prices on a schedule or button click.

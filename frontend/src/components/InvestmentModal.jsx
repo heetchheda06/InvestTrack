@@ -7,6 +7,7 @@ import {
   UNIT_BASED_TYPES,
 } from "../utils/format";
 import { useToast } from "./ToastContext";
+import { useScene } from "../context/SceneContext";
 
 const EMPTY_FORM = {
   name: "",
@@ -39,6 +40,7 @@ export default function InvestmentModal({
   onSaved,
 }) {
   const { showToast } = useToast();
+  const { celebrate } = useScene();
   const [form, setForm] = useState(EMPTY_FORM);
   const [errors, setErrors] = useState({});
   const [submitError, setSubmitError] = useState("");
@@ -147,6 +149,7 @@ export default function InvestmentModal({
         ? await api.updateInvestment(initial.id, payload)
         : await api.createInvestment(payload);
       showToast(initial ? "Investment updated." : "Investment added.");
+      if (!initial) celebrate("coin");
       onSaved(saved);
     } catch (err) {
       setSubmitError(err.message);

@@ -1,11 +1,20 @@
 import { useRef, useState } from "react";
-import { Download, KeyRound, Lock, Shield, Upload } from "lucide-react";
+import { Download, KeyRound, Lock, Shield, Sparkles, Upload, Volume2 } from "lucide-react";
 import { api } from "../api/client";
 import { PasswordInput } from "../components/AuthWidgets";
 import { useToast } from "../components/ToastContext";
+import { useScene } from "../context/SceneContext";
 
 export default function Settings({ user }) {
   const { showToast } = useToast();
+  const {
+    reduceEffects,
+    setReduceEffects,
+    soundEnabled,
+    setSoundEnabled,
+    qualityTier,
+    webglSupported,
+  } = useScene();
 
   // Change password
   const [curPw, setCurPw] = useState("");
@@ -118,6 +127,58 @@ export default function Settings({ user }) {
           <p className="page-subtitle">
             Signed in as <strong>{user?.name}</strong> ({user?.email})
           </p>
+        </div>
+      </div>
+
+      {/* 3D & Audio Preferences */}
+      <div className="card" style={{ marginBottom: "1.5rem" }}>
+        <div className="card-title">
+          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+            <Sparkles size={16} style={{ color: "var(--highlight)" }} />
+            3D Visuals &amp; Audio
+          </span>
+          <span className="badge badge-neutral" style={{ textTransform: "capitalize" }}>
+            Quality: {webglSupported ? qualityTier : "CSS Fallback"}
+          </span>
+        </div>
+        <div className="pref-grid">
+          <label className="pref-row">
+            <div>
+              <div style={{ fontWeight: 600 }}>Reduce effects</div>
+              <div className="text-muted" style={{ fontSize: "0.82rem" }}>
+                Disables 3D WebGL canvas, tilt parallax, and particle bursts for battery savings.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              className="toggle-switch"
+              checked={reduceEffects}
+              onChange={(e) => {
+                setReduceEffects(e.target.checked);
+                showToast(e.target.checked ? "3D effects reduced." : "3D effects enabled.");
+              }}
+            />
+          </label>
+
+          <label className="pref-row">
+            <div>
+              <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: "0.4rem" }}>
+                <Volume2 size={15} /> Ambient &amp; hover sounds
+              </div>
+              <div className="text-muted" style={{ fontSize: "0.82rem" }}>
+                Subtle chimes when hovering 3D planets or adding investments (off by default).
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              className="toggle-switch"
+              checked={soundEnabled}
+              onChange={(e) => {
+                setSoundEnabled(e.target.checked);
+                showToast(e.target.checked ? "Sound effects enabled." : "Sound effects muted.");
+              }}
+            />
+          </label>
         </div>
       </div>
 

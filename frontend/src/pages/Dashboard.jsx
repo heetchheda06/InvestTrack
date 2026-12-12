@@ -1,6 +1,10 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import gsap from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
@@ -28,6 +32,8 @@ import AnimatedNumber from "../components/AnimatedNumber";
 import { AssetAvatar } from "../components/AssetBadge";
 import InvestmentModal from "../components/InvestmentModal";
 import { DashboardSkeleton } from "../components/Skeleton";
+import TiltCard from "../components/TiltCard";
+import { useScene } from "../context/SceneContext";
 import {
   ASSET_TYPE_MAP,
   formatDate,
@@ -38,6 +44,10 @@ import {
   pnlClass,
 } from "../utils/format";
 
+const PortfolioHero3D = lazy(() => import("../three/PortfolioHero3D"));
+
+gsap.registerPlugin(ScrollTrigger);
+
 function ChartTooltip({ active, payload, label, isCurrency = true }) {
   if (!active || !payload || !payload.length) return null;
   const item = payload[0];
@@ -46,7 +56,7 @@ function ChartTooltip({ active, payload, label, isCurrency = true }) {
       <div style={{ fontWeight: 700, marginBottom: 2 }}>
         {label || item.name}
       </div>
-      <div className="tabular-nums" style={{ color: "var(--primary)", fontWeight: 600 }}>
+      <div className="tabular-nums" style={{ color: "var(--highlight)", fontWeight: 700 }}>
         {isCurrency ? formatINR(item.value) : item.value}
       </div>
     </div>
@@ -54,11 +64,13 @@ function ChartTooltip({ active, payload, label, isCurrency = true }) {
 }
 
 export default function Dashboard() {
+  const { effectsDisabled, celebrate } = useScene();
   const [data, setData] = useState(null);
   const [activeAlerts, setActiveAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [showAdd, setShowAdd] = useState(false);
+  const rootRef = useRef(null);
 
   const loadSummary = async () => {
     setLoading(true);
@@ -70,6 +82,14 @@ export default function Dashboard() {
       ]);
       setData(res);
       setActiveAlerts(alertsRes.alerts || []);
+
+      if (
+        res?.summary?.current_value >= 1_000_000 &&
+        !sessionStorage.getItem("investtrack_milestone_10l")
+      ) {
+        sessionStorage.setItem("investtrack_milestone_10l", "1");
+        celebrate("milestone");
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -83,6 +103,35 @@ export default function Dashboard() {
     window.addEventListener("investtrack:alerts-updated", handler);
     return () => window.removeEventListener("investtrack:alerts-updated", handler);
   }, []);
+
+  useEffect(() => {
+    if (loading || effectsDisabled || !rootRef.current) return;
+    const ctx = gsap.context(() => {
+      gsap.from(".gsap-reveal", {
+        opacity: 0,
+        y: 18,
+        duration: 0.45,
+        stagger: 0.07,
+        ease: "power2.out",
+        clearProps: "transform,opacity",
+        scrollTrigger: {
+          trigger: rootRef.current,
+          start: "top 85%",
+          once: true,
+        },
+      });
+    }, rootRef);
+    return () => ctx.revert();
+  }, [loading, effectsDisabled]);
+
+  const cumulativeSeries = useMemo(() => {
+    const monthly = data?.monthly_invested || [];
+    let running = 0;
+    return monthly.slice(-12).map((m) => {
+      running += m.amount;
+      return { month: m.month, cumulative: Math.round(running) };
+    });
+  }, [data]);
 
   if (loading) {
     return <DashboardSkeleton />;
@@ -130,7 +179,7 @@ export default function Dashboard() {
   }
 
   return (
-    <div className="page-enter">
+    <div ref={rootRef} className="page-enter">
       <div className="page-header">
         <div>
           <h1 className="page-title">Portfolio Dashboard</h1>
@@ -145,10 +194,10 @@ export default function Dashboard() {
       </div>
 
       {/* Alerts Panel */}
-      <div className="card" style={{ marginBottom: "1.5rem" }}>
+      <div className="card glow-panel" style={{ marginBottom: "1.5rem" }}>
         <div className="card-title">
           <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-            <Bell size={17} style={{ color: "var(--primary)" }} />
+            <Bell size={17} style={{ color: "var(--highlight)" }} />
             Alerts
             {activeAlerts.length > 0 && (
               <span className="badge badge-warn">{activeAlerts.length}</span>
@@ -164,9 +213,19 @@ export default function Dashboard() {
         />
       </div>
 
-      {/* Summary KPIs */}
+      {/* Interactive 3D Hero Planets */}
+      <Suspense fallback={<div className="skeleton skeleton-chart" style={{ marginBottom: "1.5rem" }} />}>
+        <PortfolioHero3D
+          summary={summary}
+          allocation={allocation}
+          gainers={top_gainers}
+          losers={top_losers}
+        />
+      </Suspense>
+
+      {/* Summary KPIs with Tilt-on-Hover */}
       <div className="kpi-grid">
-        <div className="card card-interactive kpi-card">
+        <TiltCard className="kpi-card">
           <div className="kpi-card-head">
             <span className="kpi-label">Total Invested</span>
             <span className="kpi-icon-chip">
@@ -179,9 +238,9 @@ export default function Dashboard() {
           <div className="kpi-sub">
             Returned: <span className="tabular-nums">{formatINR(summary.total_returned)}</span>
           </div>
-        </div>
+        </TiltCard>
 
-        <div className="card card-interactive kpi-card">
+        <TiltCard className="kpi-card">
           <div className="kpi-card-head">
             <span className="kpi-label">Current Value</span>
             <span className="kpi-icon-chip">
@@ -192,9 +251,9 @@ export default function Dashboard() {
             <AnimatedNumber value={summary.current_value} formatter={formatINR} />
           </div>
           <div className="kpi-sub">Across all asset classes</div>
-        </div>
+        </TiltCard>
 
-        <div className="card card-interactive kpi-card">
+        <TiltCard className="kpi-card">
           <div className="kpi-card-head">
             <span className="kpi-label">Total P&amp;L</span>
             <span
@@ -225,9 +284,9 @@ export default function Dashboard() {
             </span>
             <span>overall return</span>
           </div>
-        </div>
+        </TiltCard>
 
-        <div className="card card-interactive kpi-card">
+        <TiltCard className="kpi-card">
           <div className="kpi-card-head">
             <span className="kpi-label">Portfolio XIRR</span>
             <span className="kpi-icon-chip">
@@ -250,29 +309,30 @@ export default function Dashboard() {
               ? "Annualized return (p.a.)"
               : "Shown after 30+ days"}
           </div>
-        </div>
+        </TiltCard>
       </div>
 
       {/* Charts */}
-      <div className="grid-2">
+      <div className="grid-2 gsap-reveal">
         <div className="card">
-          <div className="card-title">Asset Allocation</div>
+          <div className="card-title">3D Allocation Donut</div>
           {allocation.length === 0 ? (
             <p className="text-muted">No allocation data yet.</p>
           ) : (
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "1.25rem" }}>
-              <div style={{ position: "relative", width: 228, height: 228, flexShrink: 0 }}>
+              <div className="donut-3d-wrap" style={{ position: "relative", width: 228, height: 228, flexShrink: 0 }}>
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
                       data={allocation}
                       dataKey="current_value"
                       nameKey="label"
-                      innerRadius={68}
+                      innerRadius={66}
                       outerRadius={96}
                       paddingAngle={4}
                       cornerRadius={6}
-                      stroke="none"
+                      stroke="rgba(255,255,255,0.12)"
+                      strokeWidth={1.5}
                     >
                       {allocation.map((entry) => (
                         <Cell
@@ -284,17 +344,7 @@ export default function Dashboard() {
                     <Tooltip content={<ChartTooltip />} />
                   </PieChart>
                 </ResponsiveContainer>
-                <div
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    pointerEvents: "none",
-                  }}
-                >
+                <div className="donut-center-label">
                   <span className="kpi-label" style={{ fontSize: "0.65rem" }}>
                     Total
                   </span>
@@ -325,6 +375,7 @@ export default function Dashboard() {
                           borderRadius: 999,
                           background:
                             ASSET_TYPE_MAP[item.asset_type]?.color || "#64748b",
+                          boxShadow: `0 0 8px ${ASSET_TYPE_MAP[item.asset_type]?.color || "#64748b"}`,
                         }}
                       />
                       {item.label}
@@ -349,8 +400,8 @@ export default function Dashboard() {
                 <BarChart data={monthly_invested.slice(-12)}>
                   <defs>
                     <linearGradient id="investBarGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#6366F1" stopOpacity={1} />
-                      <stop offset="100%" stopColor="#8B5CF6" stopOpacity={0.75} />
+                      <stop offset="0%" stopColor="#22D3EE" stopOpacity={0.95} />
+                      <stop offset="100%" stopColor="#6366F1" stopOpacity={0.85} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid
@@ -374,7 +425,7 @@ export default function Dashboard() {
                   <Bar
                     dataKey="amount"
                     fill="url(#investBarGrad)"
-                    radius={[8, 8, 0, 0]}
+                    radius={[8, 8, 2, 2]}
                   />
                 </BarChart>
               </ResponsiveContainer>
@@ -383,8 +434,52 @@ export default function Dashboard() {
         </div>
       </div>
 
+      {/* Cumulative Capital Growth Ribbon */}
+      {cumulativeSeries.length > 1 && (
+        <div className="card gsap-reveal" style={{ marginBottom: "1.5rem" }}>
+          <div className="card-title">Cumulative Capital Deployed</div>
+          <div style={{ width: "100%", height: 210 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={cumulativeSeries}>
+                <defs>
+                  <linearGradient id="growthRibbonGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#8B5CF6" stopOpacity={0.45} />
+                    <stop offset="100%" stopColor="#6366F1" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid
+                  vertical={false}
+                  strokeDasharray="3 3"
+                  stroke="var(--border)"
+                />
+                <XAxis
+                  dataKey="month"
+                  tick={{ fontSize: 11, fill: "var(--text-muted)" }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  tick={{ fontSize: 11, fill: "var(--text-muted)" }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(v) => `₹${Math.round(v / 1000)}k`}
+                />
+                <Tooltip content={<ChartTooltip />} />
+                <Area
+                  type="monotone"
+                  dataKey="cumulative"
+                  stroke="#22D3EE"
+                  strokeWidth={2.5}
+                  fill="url(#growthRibbonGrad)"
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )}
+
       {/* Gainers & Losers */}
-      <div className="grid-2">
+      <div className="grid-2 gsap-reveal">
         <div className="card">
           <div className="card-title">
             <span>Top Gainers</span>
@@ -400,7 +495,7 @@ export default function Dashboard() {
                 <Link
                   key={item.id}
                   to={`/investments/${item.id}`}
-                  className="list-item"
+                  className="list-item list-item-gain"
                 >
                   <div className="inv-cell">
                     <AssetAvatar assetType={item.asset_type} size={16} />
@@ -442,7 +537,7 @@ export default function Dashboard() {
                 <Link
                   key={item.id}
                   to={`/investments/${item.id}`}
-                  className="list-item"
+                  className="list-item list-item-loss"
                 >
                   <div className="inv-cell">
                     <AssetAvatar assetType={item.asset_type} size={16} />
@@ -471,7 +566,7 @@ export default function Dashboard() {
       </div>
 
       {/* Upcoming Maturities & Premiums */}
-      <div className="grid-2">
+      <div className="grid-2 gsap-reveal">
         <div className="card">
           <div className="card-title">
             <span>Upcoming Maturities (Next 90 Days)</span>
