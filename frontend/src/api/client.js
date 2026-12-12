@@ -1,4 +1,5 @@
-const BASE_URL = "/api";
+const BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api";
+let memoryCsrfToken = "";
 
 function getCookie(name) {
   const match = document.cookie
@@ -7,18 +8,22 @@ function getCookie(name) {
   return match ? decodeURIComponent(match.split("=")[1]) : "";
 }
 
+function getCsrfToken() {
+  return memoryCsrfToken || getCookie("investtrack_csrf");
+}
+
 async function request(path, options = {}) {
   const method = (options.method || "GET").toUpperCase();
   const headers = { ...(options.headers || {}) };
   if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
-    const csrf = getCookie("investtrack_csrf");
+    const csrf = getCsrfToken();
     if (csrf) headers["X-CSRF-Token"] = csrf;
   }
 
   const res = await fetch(`${BASE_URL}${path}`, {
     ...options,
     headers,
-    credentials: "same-origin",
+    credentials: "include",
   });
 
   if (!res.ok) {
@@ -50,7 +55,11 @@ async function request(path, options = {}) {
 
 export const api = {
   // Auth
-  getAuthMe: () => request("/auth/me"),
+  getAuthMe: async () => {
+    const data = await request("/auth/me");
+    if (data?.csrf_token) memoryCsrfToken = data.csrf_token;
+    return data;
+  },
   setupAccount: (payload) =>
     request("/auth/setup", {
       method: "POST",
@@ -75,12 +84,15 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }),
-  step3VerifyPassword: (payload) =>
-    request("/auth/step3", {
+  step3VerifyPassword: async (payload) => {
+    const data = await request("/auth/step3", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    }),
+    });
+    if (data?.csrf_token) memoryCsrfToken = data.csrf_token;
+    return data;
+  },
   lockApp: () => request("/auth/lock", { method: "POST" }),
   logout: () => request("/auth/logout", { method: "POST" }),
   requestOtp: (payload) =>
@@ -200,15 +212,29 @@ export const api = {
     });
   },
 
+  downloadTransactionsCsv: async () => {
+    const res = await fetch(`${BASE_URL}/data/transactions/csv`, {
+      credentials: "include",
+    });
+    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `investtrack_transactions_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+
   downloadEncryptedBackup: async (password) => {
-    const csrf = getCookie("investtrack_csrf");
+    const csrf = getCsrfToken();
     const res = await fetch(`${BASE_URL}/data/backup`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         ...(csrf ? { "X-CSRF-Token": csrf } : {}),
       },
-      credentials: "same-origin",
+      credentials: "include",
       body: JSON.stringify({ password }),
     });
     if (!res.ok) {

@@ -5,11 +5,10 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy.orm import Session
 
-from ..database import get_db
-from ..models import AuthAttempt, OtpCode, RecoveryCode, User
 from ..security import (
+    COOKIE_SAMESITE,
+    COOKIE_SECURE,
     CSRF_COOKIE_NAME,
     LOCKOUT_MINUTES,
     MAX_FAILED_ATTEMPTS,
@@ -32,6 +31,7 @@ from ..security import (
     verify_csrf,
     verify_secret,
 )
+from ..store import get_store
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 logger = logging.getLogger("investtrack.auth")
@@ -45,12 +45,8 @@ def _client_key(request: Request) -> str:
     return request.client.host if request.client else "local"
 
 
-def _check_lockout(db: Session, step: str, identifier: str) -> None:
-    attempt = (
-        db.query(AuthAttempt)
-        .filter(AuthAttempt.step == step, AuthAttempt.identifier == identifier)
-        .first()
-    )
+def _check_lockout(store, step: str, identifier: str) -> None:
+    attempt = store.get_auth_attempt(step, identifier)
     if not attempt or not attempt.locked_until:
         return
     now = _utc_now_naive()
@@ -62,54 +58,34 @@ def _check_lockout(db: Session, step: str, identifier: str) -> None:
             detail=f"Too many failed attempts. Locked for {mins}m {secs}s.",
             headers={"Retry-After": str(remaining)},
         )
-    # Lockout expired -> reset
-    attempt.failed_count = 0
-    attempt.locked_until = None
-    db.commit()
+    store.save_auth_attempt(step, identifier, 0, None, None)
 
 
-def _record_failure(db: Session, step: str, identifier: str) -> None:
+def _record_failure(store, step: str, identifier: str) -> None:
     now = _utc_now_naive()
-    attempt = (
-        db.query(AuthAttempt)
-        .filter(AuthAttempt.step == step, AuthAttempt.identifier == identifier)
-        .first()
+    attempt = store.get_auth_attempt(step, identifier)
+    failed_count = (attempt.failed_count + 1) if attempt else 1
+    locked_until = (
+        now + timedelta(minutes=LOCKOUT_MINUTES)
+        if failed_count >= MAX_FAILED_ATTEMPTS
+        else None
     )
-    if not attempt:
-        attempt = AuthAttempt(
-            step=step,
-            identifier=identifier,
-            failed_count=1,
-            last_failed_at=now,
-        )
-        db.add(attempt)
-    else:
-        attempt.failed_count += 1
-        attempt.last_failed_at = now
-
-    if attempt.failed_count >= MAX_FAILED_ATTEMPTS:
-        attempt.locked_until = now + timedelta(minutes=LOCKOUT_MINUTES)
+    if locked_until:
         logger.warning("Auth lockout triggered: step=%s identifier=%s", step, identifier)
     else:
         logger.warning(
             "Auth failure: step=%s identifier=%s count=%d",
             step,
             identifier,
-            attempt.failed_count,
+            failed_count,
         )
-    db.commit()
+    store.save_auth_attempt(step, identifier, failed_count, locked_until, now)
 
 
-def _clear_failures(db: Session, step: str, identifier: str) -> None:
-    attempt = (
-        db.query(AuthAttempt)
-        .filter(AuthAttempt.step == step, AuthAttempt.identifier == identifier)
-        .first()
-    )
+def _clear_failures(store, step: str, identifier: str) -> None:
+    attempt = store.get_auth_attempt(step, identifier)
     if attempt and (attempt.failed_count > 0 or attempt.locked_until is not None):
-        attempt.failed_count = 0
-        attempt.locked_until = None
-        db.commit()
+        store.save_auth_attempt(step, identifier, 0, None, None)
 
 
 def _issue_session_cookies(response: Response, user_id: int) -> str:
@@ -119,7 +95,8 @@ def _issue_session_cookies(response: Response, user_id: int) -> str:
         key=SESSION_COOKIE_NAME,
         value=session_jwt,
         httponly=True,
-        samesite="lax",
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
         max_age=SESSION_MINUTES * 60,
         path="/",
     )
@@ -127,7 +104,8 @@ def _issue_session_cookies(response: Response, user_id: int) -> str:
         key=CSRF_COOKIE_NAME,
         value=csrf_token,
         httponly=False,
-        samesite="lax",
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
         max_age=SESSION_MINUTES * 60,
         path="/",
     )
@@ -135,51 +113,29 @@ def _issue_session_cookies(response: Response, user_id: int) -> str:
 
 
 def _clear_session_cookies(response: Response) -> None:
-    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
-    response.delete_cookie(CSRF_COOKIE_NAME, path="/")
-
-
-def _find_user_by_identifier(db: Session, identifier: str) -> Optional[User]:
-    cleaned = identifier.strip().lower()
-    return (
-        db.query(User)
-        .filter((User.email == cleaned) | (User.username == cleaned))
-        .first()
+    response.delete_cookie(
+        SESSION_COOKIE_NAME, path="/", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE
+    )
+    response.delete_cookie(
+        CSRF_COOKIE_NAME, path="/", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE
     )
 
 
 def _verify_and_consume_otp_or_recovery(
-    db: Session, user: User, code: str, purpose: Optional[str] = None
+    store, user, code: str, purpose: Optional[str] = None
 ) -> bool:
     now = _utc_now_naive()
     cleaned = code.strip()
 
-    # Check active OTPs (newest first)
-    otp_query = db.query(OtpCode).filter(
-        OtpCode.user_id == user.id,
-        OtpCode.used_at.is_(None),
-        OtpCode.expires_at > now,
-    )
-    if purpose:
-        otp_query = otp_query.filter(OtpCode.purpose == purpose)
-    otps = otp_query.order_by(OtpCode.id.desc()).all()
-    for otp_row in otps:
+    for otp_row in store.list_active_otps(user.id, now, purpose=purpose):
         if verify_secret(cleaned, otp_row.code_hash):
-            otp_row.used_at = now
-            db.commit()
+            store.mark_otp_used(otp_row.id, now)
             return True
 
-    # Check recovery codes (case-insensitive normalized uppercase)
     norm_code = cleaned.upper()
-    rec_codes = (
-        db.query(RecoveryCode)
-        .filter(RecoveryCode.user_id == user.id, RecoveryCode.used_at.is_(None))
-        .all()
-    )
-    for rec in rec_codes:
+    for rec in store.list_unused_recovery_codes(user.id):
         if verify_secret(norm_code, rec.code_hash):
-            rec.used_at = now
-            db.commit()
+            store.mark_recovery_code_used(rec.id, now)
             return True
 
     return False
@@ -305,19 +261,19 @@ class ChangePinRequest(BaseModel):
 
 
 @router.get("/me")
-def get_auth_status(request: Request, db: Session = Depends(get_db)):
-    user_count = db.query(User).count()
-    if user_count == 0:
+def get_auth_status(request: Request, store=Depends(get_store)):
+    if store.count_users() == 0:
         return {"authenticated": False, "needs_setup": True, "user": None}
 
     token = request.cookies.get(SESSION_COOKIE_NAME)
     payload = decode_session_token(token) if token else None
     if payload and payload.get("sub"):
-        user = db.query(User).filter(User.id == int(payload["sub"])).first()
+        user = store.get_user_by_id(int(payload["sub"]))
         if user:
             return {
                 "authenticated": True,
                 "needs_setup": False,
+                "csrf_token": request.cookies.get(CSRF_COOKIE_NAME, ""),
                 "user": {
                     "id": user.id,
                     "name": user.name,
@@ -329,27 +285,22 @@ def get_auth_status(request: Request, db: Session = Depends(get_db)):
 
 
 @router.post("/setup", status_code=status.HTTP_201_CREATED)
-def setup_account(payload: SetupRequest, db: Session = Depends(get_db)):
-    if db.query(User).count() > 0:
+def setup_account(payload: SetupRequest, store=Depends(get_store)):
+    if store.count_users() > 0:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account already exists. Please sign in.",
         )
 
-    user = User(
+    user = store.create_user(
         name=payload.name.strip(),
         email=payload.email,
         username=payload.username,
         password_hash=hash_secret(payload.password),
-        pin_hash=None,
     )
-    db.add(user)
-    db.flush()
 
     recovery_codes = generate_recovery_codes(8)
-    for code in recovery_codes:
-        db.add(RecoveryCode(user_id=user.id, code_hash=hash_secret(code)))
-    db.commit()
+    store.create_recovery_codes(user.id, [hash_secret(c) for c in recovery_codes])
 
     step_token = create_step_token(user.id, "step1_done", needs_pin_setup=True)
     return {
@@ -360,27 +311,26 @@ def setup_account(payload: SetupRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/step1")
-def login_step1(payload: Step1Request, request: Request, db: Session = Depends(get_db)):
-    if db.query(User).count() == 0:
+def login_step1(payload: Step1Request, request: Request, store=Depends(get_store)):
+    if store.count_users() == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No account exists yet. Complete first-time setup.",
         )
 
     key = _client_key(request)
-    _check_lockout(db, "step1", key)
+    _check_lockout(store, "step1", key)
 
-    user = _find_user_by_identifier(db, payload.identifier)
-    # Always run password hash check to keep timing uniform
+    user = store.find_user_by_identifier(payload.identifier)
     valid = verify_secret(payload.password, user.password_hash if user else None)
     if not user or not valid:
-        _record_failure(db, "step1", key)
+        _record_failure(store, "step1", key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials.",
         )
 
-    _clear_failures(db, "step1", key)
+    _clear_failures(store, "step1", key)
     needs_pin_setup = user.pin_hash is None
     step_token = create_step_token(
         user.id, "step1_done", needs_pin_setup=needs_pin_setup
@@ -392,11 +342,9 @@ def login_step1(payload: Step1Request, request: Request, db: Session = Depends(g
 
 
 @router.post("/step2/set-pin")
-def login_step2_set_pin(
-    payload: Step2SetPinRequest, db: Session = Depends(get_db)
-):
+def login_step2_set_pin(payload: Step2SetPinRequest, store=Depends(get_store)):
     token_data = decode_step_token(payload.step_token, expected_step="step1_done")
-    user = db.query(User).filter(User.id == int(token_data["sub"])).first()
+    user = store.get_user_by_id(int(token_data["sub"]))
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session.")
     if user.pin_hash is not None:
@@ -410,8 +358,7 @@ def login_step2_set_pin(
             detail="PINs do not match.",
         )
 
-    user.pin_hash = hash_secret(payload.pin)
-    db.commit()
+    store.update_user_fields(user.id, {"pin_hash": hash_secret(payload.pin)})
 
     next_token = create_step_token(user.id, "step2_done")
     return {"status": "password_confirm_required", "step_token": next_token}
@@ -419,13 +366,13 @@ def login_step2_set_pin(
 
 @router.post("/step2/verify-pin")
 def login_step2_verify_pin(
-    payload: Step2VerifyPinRequest, request: Request, db: Session = Depends(get_db)
+    payload: Step2VerifyPinRequest, request: Request, store=Depends(get_store)
 ):
     token_data = decode_step_token(payload.step_token, expected_step="step1_done")
     key = _client_key(request)
-    _check_lockout(db, "step2", key)
+    _check_lockout(store, "step2", key)
 
-    user = db.query(User).filter(User.id == int(token_data["sub"])).first()
+    user = store.get_user_by_id(int(token_data["sub"]))
     if not user or not user.pin_hash:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -433,13 +380,13 @@ def login_step2_verify_pin(
         )
 
     if not verify_secret(payload.pin, user.pin_hash):
-        _record_failure(db, "step2", key)
+        _record_failure(store, "step2", key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect PIN.",
         )
 
-    _clear_failures(db, "step2", key)
+    _clear_failures(store, "step2", key)
     next_token = create_step_token(user.id, "step2_done")
     return {"status": "password_confirm_required", "step_token": next_token}
 
@@ -449,24 +396,25 @@ def login_step3_verify_password(
     payload: Step3Request,
     request: Request,
     response: Response,
-    db: Session = Depends(get_db),
+    store=Depends(get_store),
 ):
     token_data = decode_step_token(payload.step_token, expected_step="step2_done")
     key = _client_key(request)
-    _check_lockout(db, "step3", key)
+    _check_lockout(store, "step3", key)
 
-    user = db.query(User).filter(User.id == int(token_data["sub"])).first()
+    user = store.get_user_by_id(int(token_data["sub"]))
     if not user or not verify_secret(payload.password, user.password_hash):
-        _record_failure(db, "step3", key)
+        _record_failure(store, "step3", key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials.",
         )
 
-    _clear_failures(db, "step3", key)
-    _issue_session_cookies(response, user.id)
+    _clear_failures(store, "step3", key)
+    csrf_token = _issue_session_cookies(response, user.id)
     return {
         "authenticated": True,
+        "csrf_token": csrf_token,
         "user": {
             "id": user.id,
             "name": user.name,
@@ -480,7 +428,7 @@ def login_step3_verify_password(
 def lock_app(
     request: Request,
     response: Response,
-    user: User = Depends(get_current_user),
+    user=Depends(get_current_user),
 ):
     verify_csrf(request)
     _clear_session_cookies(response)
@@ -497,7 +445,7 @@ def lock_app(
 def logout(
     request: Request,
     response: Response,
-    _user: User = Depends(get_current_user),
+    _user=Depends(get_current_user),
 ):
     verify_csrf(request)
     _clear_session_cookies(response)
@@ -505,20 +453,12 @@ def logout(
 
 
 @router.post("/forgot/request-otp")
-def request_otp(payload: ForgotOtpRequest, db: Session = Depends(get_db)):
-    user = _find_user_by_identifier(db, payload.identifier)
+def request_otp(payload: ForgotOtpRequest, store=Depends(get_store)):
+    user = store.find_user_by_identifier(payload.identifier)
     if user:
         otp = generate_otp()
         expires = _utc_now_naive() + timedelta(minutes=OTP_EXPIRY_MINUTES)
-        db.add(
-            OtpCode(
-                user_id=user.id,
-                purpose=payload.purpose,
-                code_hash=hash_secret(otp),
-                expires_at=expires,
-            )
-        )
-        db.commit()
+        store.create_otp(user.id, payload.purpose, hash_secret(otp), expires)
         try:
             send_otp_email(user.email, otp, payload.purpose)
         except Exception as exc:
@@ -533,22 +473,22 @@ def request_otp(payload: ForgotOtpRequest, db: Session = Depends(get_db)):
 def forgot_verify_identity(
     payload: ForgotVerifyIdentityRequest,
     request: Request,
-    db: Session = Depends(get_db),
+    store=Depends(get_store),
 ):
     key = _client_key(request)
-    _check_lockout(db, "otp", key)
+    _check_lockout(store, "otp", key)
 
-    user = _find_user_by_identifier(db, payload.identifier)
+    user = store.find_user_by_identifier(payload.identifier)
     if not user or not _verify_and_consume_otp_or_recovery(
-        db, user, payload.code, purpose="forgot_identity"
+        store, user, payload.code, purpose="forgot_identity"
     ):
-        _record_failure(db, "otp", key)
+        _record_failure(store, "otp", key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired verification code.",
         )
 
-    _clear_failures(db, "otp", key)
+    _clear_failures(store, "otp", key)
     return {
         "email_hint": mask_email(user.email),
         "username_hint": mask_username(user.username),
@@ -557,54 +497,52 @@ def forgot_verify_identity(
 
 @router.post("/reset/password")
 def reset_password(
-    payload: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)
+    payload: ResetPasswordRequest, request: Request, store=Depends(get_store)
 ):
     key = _client_key(request)
-    _check_lockout(db, "otp", key)
+    _check_lockout(store, "otp", key)
 
-    user = _find_user_by_identifier(db, payload.identifier)
+    user = store.find_user_by_identifier(payload.identifier)
     if not user or not _verify_and_consume_otp_or_recovery(
-        db, user, payload.code, purpose="reset_password"
+        store, user, payload.code, purpose="reset_password"
     ):
-        _record_failure(db, "otp", key)
+        _record_failure(store, "otp", key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired verification code.",
         )
 
-    _clear_failures(db, "otp", key)
-    user.password_hash = hash_secret(payload.new_password)
-    db.commit()
+    _clear_failures(store, "otp", key)
+    store.update_user_fields(user.id, {"password_hash": hash_secret(payload.new_password)})
     return {"message": "Password reset successfully. Please sign in."}
 
 
 @router.post("/reset/pin")
 def reset_pin(
-    payload: ResetPinRequest, request: Request, db: Session = Depends(get_db)
+    payload: ResetPinRequest, request: Request, store=Depends(get_store)
 ):
     key = _client_key(request)
-    _check_lockout(db, "otp", key)
+    _check_lockout(store, "otp", key)
 
-    user = _find_user_by_identifier(db, payload.identifier)
+    user = store.find_user_by_identifier(payload.identifier)
     verified = False
     if user:
         if payload.verification_type == "password":
             verified = verify_secret(payload.credential, user.password_hash)
         else:
             verified = _verify_and_consume_otp_or_recovery(
-                db, user, payload.credential, purpose="reset_pin"
+                store, user, payload.credential, purpose="reset_pin"
             )
 
     if not user or not verified:
-        _record_failure(db, "otp", key)
+        _record_failure(store, "otp", key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Verification failed.",
         )
 
-    _clear_failures(db, "otp", key)
-    user.pin_hash = hash_secret(payload.new_pin)
-    db.commit()
+    _clear_failures(store, "otp", key)
+    store.update_user_fields(user.id, {"pin_hash": hash_secret(payload.new_pin)})
     return {"message": "PIN reset successfully."}
 
 
@@ -612,8 +550,8 @@ def reset_pin(
 def change_password(
     payload: ChangePasswordRequest,
     request: Request,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    store=Depends(get_store),
 ):
     verify_csrf(request)
     if not verify_secret(payload.current_password, user.password_hash):
@@ -621,8 +559,7 @@ def change_password(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Current password is incorrect.",
         )
-    user.password_hash = hash_secret(payload.new_password)
-    db.commit()
+    store.update_user_fields(user.id, {"password_hash": hash_secret(payload.new_password)})
     return {"message": "Password updated."}
 
 
@@ -630,8 +567,8 @@ def change_password(
 def change_pin(
     payload: ChangePinRequest,
     request: Request,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    store=Depends(get_store),
 ):
     verify_csrf(request)
     if not user.pin_hash or not verify_secret(payload.current_pin, user.pin_hash):
@@ -639,6 +576,5 @@ def change_pin(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Current PIN is incorrect.",
         )
-    user.pin_hash = hash_secret(payload.new_pin)
-    db.commit()
+    store.update_user_fields(user.id, {"pin_hash": hash_secret(payload.new_pin)})
     return {"message": "PIN updated."}

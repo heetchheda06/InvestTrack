@@ -2,11 +2,9 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session, selectinload
 
 from ..alerts import ALERT_TYPE_LABELS, compute_alerts
-from ..database import get_db
-from ..models import AlertState, Investment
+from ..store import get_store
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 
@@ -16,11 +14,9 @@ class SnoozeRequest(BaseModel):
 
 
 @router.get("")
-def list_alerts(db: Session = Depends(get_db)):
-    investments = (
-        db.query(Investment).options(selectinload(Investment.transactions)).all()
-    )
-    states = db.query(AlertState).all()
+def list_alerts(store=Depends(get_store)):
+    investments = store.list_investments()
+    states = store.list_alert_states()
     alerts = compute_alerts(investments, states)
     return {
         "count": len(alerts),
@@ -28,13 +24,13 @@ def list_alerts(db: Session = Depends(get_db)):
     }
 
 
-def _validate_alert_target(investment_id: int, alert_type: str, db: Session):
+def _validate_alert_target(investment_id: int, alert_type: str, store):
     if alert_type not in ALERT_TYPE_LABELS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid alert_type '{alert_type}'.",
         )
-    inv = db.query(Investment).filter(Investment.id == investment_id).first()
+    inv = store.get_investment(investment_id)
     if not inv:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -44,28 +40,11 @@ def _validate_alert_target(investment_id: int, alert_type: str, db: Session):
 
 @router.post("/{investment_id}/{alert_type}/dismiss")
 def dismiss_alert(
-    investment_id: int, alert_type: str, db: Session = Depends(get_db)
+    investment_id: int, alert_type: str, store=Depends(get_store)
 ):
-    _validate_alert_target(investment_id, alert_type, db)
-    state = (
-        db.query(AlertState)
-        .filter(
-            AlertState.investment_id == investment_id,
-            AlertState.alert_type == alert_type,
-        )
-        .first()
-    )
-    now = datetime.now(timezone.utc)
-    if state is None:
-        state = AlertState(
-            investment_id=investment_id,
-            alert_type=alert_type,
-            dismissed_at=now,
-        )
-        db.add(state)
-    else:
-        state.dismissed_at = now
-    db.commit()
+    _validate_alert_target(investment_id, alert_type, store)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    store.upsert_alert_state(investment_id, alert_type, dismissed_at=now, snoozed_until=None)
     return {"status": "dismissed", "investment_id": investment_id, "alert_type": alert_type}
 
 
@@ -74,29 +53,13 @@ def snooze_alert(
     investment_id: int,
     alert_type: str,
     payload: SnoozeRequest = SnoozeRequest(),
-    db: Session = Depends(get_db),
+    store=Depends(get_store),
 ):
-    _validate_alert_target(investment_id, alert_type, db)
-    state = (
-        db.query(AlertState)
-        .filter(
-            AlertState.investment_id == investment_id,
-            AlertState.alert_type == alert_type,
-        )
-        .first()
-    )
+    _validate_alert_target(investment_id, alert_type, store)
     snooze_until = date.today() + timedelta(days=payload.days)
-    if state is None:
-        state = AlertState(
-            investment_id=investment_id,
-            alert_type=alert_type,
-            snoozed_until=snooze_until,
-        )
-        db.add(state)
-    else:
-        state.dismissed_at = None
-        state.snoozed_until = snooze_until
-    db.commit()
+    store.upsert_alert_state(
+        investment_id, alert_type, dismissed_at=None, snoozed_until=snooze_until
+    )
     return {
         "status": "snoozed",
         "investment_id": investment_id,

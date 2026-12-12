@@ -40,8 +40,9 @@ def _ensure_sqlite_columns():
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    _ensure_sqlite_columns()
+    if not os.getenv("MONGODB_URI"):
+        Base.metadata.create_all(bind=engine)
+        _ensure_sqlite_columns()
     yield
 
 
@@ -57,6 +58,8 @@ default_origins = [
     "http://127.0.0.1:5173",
     "http://localhost:8000",
     "http://127.0.0.1:8000",
+    "https://investtrack-3a015.web.app",
+    "https://investtrack-3a015.firebaseapp.com",
 ]
 env_origins = os.getenv("INVESTTRACK_ALLOWED_ORIGINS")
 allowed_origins = (

@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: investtrack-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: investtrack
+      - key: INVESTTRACK_SECRET_KEY
+        generateValue: true
+      - key: INVESTTRACK_ALLOWED_ORIGINS
+        value: https://investtrack-3a015.web.app,https://investtrack-3a015.firebaseapp.com
+      - key: INVESTTRACK_COOKIE_SECURE
+        value: "true"

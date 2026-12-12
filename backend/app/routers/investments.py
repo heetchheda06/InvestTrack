@@ -2,11 +2,8 @@ from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session, selectinload
 
 from ..calculations import calculate_investment_metrics
-from ..database import get_db
-from ..models import Investment
 from ..schemas import (
     AssetType,
     InvestmentCreate,
@@ -17,20 +14,21 @@ from ..schemas import (
     QuickValueUpdate,
     TransactionResponse,
 )
+from ..store import get_store
 
 router = APIRouter(prefix="/api/investments", tags=["investments"])
 
 
-def _serialize_investment(inv: Investment) -> InvestmentResponse:
+def _serialize_investment(inv) -> InvestmentResponse:
     metrics = calculate_investment_metrics(inv, inv.transactions)
-    effective_status = inv.status or "active"
+    effective_status = getattr(inv, "status", "active") or "active"
     if effective_status != "closed" and inv.maturity_date and inv.maturity_date <= date.today():
         effective_status = "matured"
 
     return InvestmentResponse(
         id=inv.id,
         name=inv.name,
-        asset_type=inv.asset_type,  # type: ignore[arg-type]
+        asset_type=inv.asset_type,
         symbol=inv.symbol,
         platform=inv.platform,
         current_price=inv.current_price,
@@ -41,8 +39,8 @@ def _serialize_investment(inv: Investment) -> InvestmentResponse:
         policy_number=inv.policy_number,
         sum_assured=inv.sum_assured,
         premium_amount=inv.premium_amount,
-        premium_frequency=inv.premium_frequency,  # type: ignore[arg-type]
-        status=effective_status,  # type: ignore[arg-type]
+        premium_frequency=inv.premium_frequency,
+        status=effective_status,
         notes=inv.notes,
         created_at=inv.created_at,
         updated_at=inv.updated_at,
@@ -56,20 +54,10 @@ def list_investments(
     search: Optional[str] = None,
     sort_by: str = Query(default="current_value"),
     sort_dir: str = Query(default="desc"),
-    db: Session = Depends(get_db),
+    store=Depends(get_store),
 ):
-    query = db.query(Investment).options(selectinload(Investment.transactions))
-    if asset_type:
-        query = query.filter(Investment.asset_type == asset_type)
-    if search:
-        term = f"%{search.strip()}%"
-        query = query.filter(
-            (Investment.name.ilike(term))
-            | (Investment.symbol.ilike(term))
-            | (Investment.platform.ilike(term))
-        )
-
-    items = [_serialize_investment(inv) for inv in query.all()]
+    raw_items = store.list_investments(asset_type=asset_type, search=search)
+    items = [_serialize_investment(inv) for inv in raw_items]
 
     reverse = sort_dir.lower() != "asc"
     sort_key_map = {
@@ -92,22 +80,14 @@ def list_investments(
 
 
 @router.post("", response_model=InvestmentResponse, status_code=status.HTTP_201_CREATED)
-def create_investment(payload: InvestmentCreate, db: Session = Depends(get_db)):
-    inv = Investment(**payload.model_dump())
-    db.add(inv)
-    db.commit()
-    db.refresh(inv)
+def create_investment(payload: InvestmentCreate, store=Depends(get_store)):
+    inv = store.create_investment(payload.model_dump())
     return _serialize_investment(inv)
 
 
 @router.get("/{investment_id}", response_model=InvestmentDetailResponse)
-def get_investment(investment_id: int, db: Session = Depends(get_db)):
-    inv = (
-        db.query(Investment)
-        .options(selectinload(Investment.transactions))
-        .filter(Investment.id == investment_id)
-        .first()
-    )
+def get_investment(investment_id: int, store=Depends(get_store)):
+    inv = store.get_investment(investment_id)
     if not inv:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
 
@@ -117,8 +97,8 @@ def get_investment(investment_id: int, db: Session = Depends(get_db)):
             id=tx.id,
             investment_id=tx.investment_id,
             investment_name=inv.name,
-            asset_type=inv.asset_type,  # type: ignore[arg-type]
-            type=tx.type,  # type: ignore[arg-type]
+            asset_type=inv.asset_type,
+            type=tx.type,
             date=tx.date,
             quantity=tx.quantity,
             price=tx.price,
@@ -134,14 +114,9 @@ def get_investment(investment_id: int, db: Session = Depends(get_db)):
 
 @router.put("/{investment_id}", response_model=InvestmentResponse)
 def update_investment(
-    investment_id: int, payload: InvestmentUpdate, db: Session = Depends(get_db)
+    investment_id: int, payload: InvestmentUpdate, store=Depends(get_store)
 ):
-    inv = (
-        db.query(Investment)
-        .options(selectinload(Investment.transactions))
-        .filter(Investment.id == investment_id)
-        .first()
-    )
+    inv = store.get_investment(investment_id)
     if not inv:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
 
@@ -154,42 +129,28 @@ def update_investment(
             detail="Maturity date cannot be earlier than start date.",
         )
 
-    for field, value in updates.items():
-        setattr(inv, field, value)
-
-    db.commit()
-    db.refresh(inv)
-    return _serialize_investment(inv)
+    updated = store.update_investment(investment_id, updates)
+    return _serialize_investment(updated)
 
 
 @router.patch("/{investment_id}/value", response_model=InvestmentResponse)
 def quick_update_value(
-    investment_id: int, payload: QuickValueUpdate, db: Session = Depends(get_db)
+    investment_id: int, payload: QuickValueUpdate, store=Depends(get_store)
 ):
-    inv = (
-        db.query(Investment)
-        .options(selectinload(Investment.transactions))
-        .filter(Investment.id == investment_id)
-        .first()
-    )
-    if not inv:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
-
+    updates = {}
     if payload.current_price is not None:
-        inv.current_price = payload.current_price
+        updates["current_price"] = payload.current_price
     if payload.current_value is not None:
-        inv.current_value = payload.current_value
+        updates["current_value"] = payload.current_value
 
-    db.commit()
-    db.refresh(inv)
-    return _serialize_investment(inv)
+    updated = store.update_investment(investment_id, updates)
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
+    return _serialize_investment(updated)
 
 
 @router.delete("/{investment_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_investment(investment_id: int, db: Session = Depends(get_db)):
-    inv = db.query(Investment).filter(Investment.id == investment_id).first()
-    if not inv:
+def delete_investment(investment_id: int, store=Depends(get_store)):
+    if not store.delete_investment(investment_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
-    db.delete(inv)
-    db.commit()
     return None

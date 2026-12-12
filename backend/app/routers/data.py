@@ -7,10 +7,8 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy.orm import Session, joinedload, selectinload
 
-from ..database import get_db
-from ..models import ASSET_TYPES, TRANSACTION_TYPES, Investment, Transaction, User
+from ..models import ASSET_TYPES, TRANSACTION_TYPES
 from ..schemas import InvestmentCreate, TransactionCreate
 from ..security import (
     decrypt_backup_bytes,
@@ -18,6 +16,7 @@ from ..security import (
     get_current_user,
     verify_secret,
 )
+from ..store import get_store
 
 router = APIRouter(prefix="/api/data", tags=["data"])
 
@@ -47,13 +46,8 @@ def _parse_optional_float(val: Optional[str], field_name: str, row_num: int) -> 
 
 
 @router.get("/transactions/csv")
-def export_transactions_csv(db: Session = Depends(get_db)):
-    txs = (
-        db.query(Transaction)
-        .options(joinedload(Transaction.investment))
-        .order_by(Transaction.date.asc(), Transaction.id.asc())
-        .all()
-    )
+def export_transactions_csv(store=Depends(get_store)):
+    txs = store.export_all_transactions_asc()
 
     output = io.StringIO()
     writer = csv.writer(output)
@@ -84,7 +78,7 @@ def export_transactions_csv(db: Session = Depends(get_db)):
 
 @router.post("/transactions/csv")
 async def import_transactions_csv(
-    file: UploadFile = File(...), db: Session = Depends(get_db)
+    file: UploadFile = File(...), store=Depends(get_store)
 ):
     raw_bytes = await file.read()
     try:
@@ -111,114 +105,118 @@ async def import_transactions_csv(
             detail=f"CSV is missing required columns: {', '.join(sorted(missing))}",
         )
 
-    existing_investments = db.query(Investment).all()
-    inv_lookup: dict[tuple[str, str], Investment] = {
+    existing_investments = store.list_investments()
+    inv_lookup: dict[tuple[str, str], Any] = {
         (inv.name.strip().lower(), inv.asset_type): inv for inv in existing_investments
     }
 
+    parsed_rows = []
+    for row_num, raw_row in enumerate(reader, start=2):
+        row = {k.strip().lower(): (v.strip() if v is not None else "") for k, v in raw_row.items() if k}
+        if not any(row.values()):
+            continue
+
+        name = row.get("name", "")
+        asset_type = row.get("asset_type", "")
+        tx_date_str = row.get("date", "")
+        tx_type = row.get("type", "").lower()
+
+        if not name:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Row {row_num}: 'name' is required.",
+            )
+        if asset_type not in ASSET_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Row {row_num}: invalid asset_type '{asset_type}'. Allowed: {', '.join(ASSET_TYPES)}",
+            )
+        if tx_type not in TRANSACTION_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Row {row_num}: invalid type '{tx_type}'. Allowed: {', '.join(TRANSACTION_TYPES)}",
+            )
+        try:
+            tx_date = date.fromisoformat(tx_date_str)
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Row {row_num}: invalid date '{tx_date_str}'. Expected YYYY-MM-DD.",
+            )
+
+        quantity = _parse_optional_float(row.get("quantity"), "quantity", row_num)
+        price = _parse_optional_float(row.get("price"), "price", row_num)
+        amount = _parse_optional_float(row.get("amount"), "amount", row_num)
+        fees = _parse_optional_float(row.get("fees"), "fees", row_num) or 0.0
+        notes = row.get("notes") or None
+
+        if quantity is not None and price is not None:
+            amount = round(quantity * price, 2)
+        elif amount is None or amount <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Row {row_num}: 'amount' > 0 is required when quantity and price are not both provided.",
+            )
+
+        if quantity is not None and quantity <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Row {row_num}: 'quantity' must be greater than 0.",
+            )
+        if price is not None and price < 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Row {row_num}: 'price' cannot be negative.",
+            )
+        if fees < 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Row {row_num}: 'fees' cannot be negative.",
+            )
+
+        parsed_rows.append(
+            {
+                "name": name,
+                "asset_type": asset_type,
+                "tx_type": tx_type,
+                "tx_date": tx_date,
+                "quantity": quantity,
+                "price": price,
+                "amount": amount,
+                "fees": fees,
+                "notes": notes,
+            }
+        )
+
     created_investments = 0
     imported_transactions = 0
-
-    try:
-        for row_num, raw_row in enumerate(reader, start=2):
-            row = {k.strip().lower(): (v.strip() if v is not None else "") for k, v in raw_row.items() if k}
-            if not any(row.values()):
-                continue
-
-            name = row.get("name", "")
-            asset_type = row.get("asset_type", "")
-            tx_date_str = row.get("date", "")
-            tx_type = row.get("type", "").lower()
-
-            if not name:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Row {row_num}: 'name' is required.",
-                )
-            if asset_type not in ASSET_TYPES:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Row {row_num}: invalid asset_type '{asset_type}'. Allowed: {', '.join(ASSET_TYPES)}",
-                )
-            if tx_type not in TRANSACTION_TYPES:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Row {row_num}: invalid type '{tx_type}'. Allowed: {', '.join(TRANSACTION_TYPES)}",
-                )
-            try:
-                tx_date = date.fromisoformat(tx_date_str)
-            except ValueError:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Row {row_num}: invalid date '{tx_date_str}'. Expected YYYY-MM-DD.",
-                )
-
-            quantity = _parse_optional_float(row.get("quantity"), "quantity", row_num)
-            price = _parse_optional_float(row.get("price"), "price", row_num)
-            amount = _parse_optional_float(row.get("amount"), "amount", row_num)
-            fees = _parse_optional_float(row.get("fees"), "fees", row_num) or 0.0
-            notes = row.get("notes") or None
-
-            if quantity is not None and price is not None:
-                amount = round(quantity * price, 2)
-            elif amount is None or amount <= 0:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Row {row_num}: 'amount' > 0 is required when quantity and price are not both provided.",
-                )
-
-            if quantity is not None and quantity <= 0:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Row {row_num}: 'quantity' must be greater than 0.",
-                )
-            if price is not None and price < 0:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Row {row_num}: 'price' cannot be negative.",
-                )
-            if fees < 0:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Row {row_num}: 'fees' cannot be negative.",
-                )
-
-            key = (name.lower(), asset_type)
-            inv = inv_lookup.get(key)
-            if inv is None:
-                inv = Investment(
-                    name=name,
-                    asset_type=asset_type,
-                    current_price=price if price is not None else None,
-                )
-                db.add(inv)
-                db.flush()
-                inv_lookup[key] = inv
-                created_investments += 1
-
-            tx = Transaction(
-                investment_id=inv.id,
-                type=tx_type,
-                date=tx_date,
-                quantity=quantity,
-                price=price,
-                amount=amount,
-                fees=fees,
-                notes=notes,
+    for item in parsed_rows:
+        key = (item["name"].lower(), item["asset_type"])
+        inv = inv_lookup.get(key)
+        if inv is None:
+            inv = store.create_investment(
+                {
+                    "name": item["name"],
+                    "asset_type": item["asset_type"],
+                    "current_price": item["price"] if item["price"] is not None else None,
+                }
             )
-            db.add(tx)
-            imported_transactions += 1
+            inv_lookup[key] = inv
+            created_investments += 1
 
-        db.commit()
-    except HTTPException:
-        db.rollback()
-        raise
-    except Exception as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to import CSV: {exc}",
+        store.create_transaction(
+            {
+                "investment_id": inv.id,
+                "type": item["tx_type"],
+                "date": item["tx_date"],
+                "quantity": item["quantity"],
+                "price": item["price"],
+                "amount": item["amount"],
+                "fees": item["fees"],
+                "notes": item["notes"],
+            }
         )
+        imported_transactions += 1
 
     return {
         "created_investments": created_investments,
@@ -231,13 +229,8 @@ class BackupRequest(BaseModel):
 
 
 @router.post("/backup")
-def export_backup(payload_req: BackupRequest, db: Session = Depends(get_db)):
-    investments = (
-        db.query(Investment)
-        .options(selectinload(Investment.transactions))
-        .order_by(Investment.id.asc())
-        .all()
-    )
+def export_backup(payload_req: BackupRequest, store=Depends(get_store)):
+    investments = store.export_all_for_backup()
     payload: dict[str, Any] = {
         "app": "InvestTrack",
         "version": 1,
@@ -293,8 +286,8 @@ async def restore_backup(
     file: UploadFile = File(...),
     backup_password: str = Form(...),
     account_password: str = Form(...),
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    store=Depends(get_store),
 ):
     if not verify_secret(account_password, user.password_hash):
         raise HTTPException(
@@ -323,45 +316,22 @@ async def restore_backup(
             detail="Backup JSON must contain an 'investments' list.",
         )
 
-    # Validate everything before modifying DB
-    validated_entries: list[tuple[InvestmentCreate, list[dict[str, Any]]]] = []
+    validated_entries: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
     try:
-        for idx, item in enumerate(data["investments"]):
+        for item in data["investments"]:
             txs_raw = item.get("transactions", [])
             inv_data = {k: v for k, v in item.items() if k != "transactions"}
             inv_schema = InvestmentCreate(**inv_data)
+            tx_dicts = []
             for tx_raw in txs_raw:
-                TransactionCreate(investment_id=1, **tx_raw)
-            validated_entries.append((inv_schema, txs_raw))
+                tx_schema = TransactionCreate(investment_id=1, **tx_raw)
+                tx_dicts.append(tx_schema.model_dump())
+            validated_entries.append((inv_schema.model_dump(), tx_dicts))
     except (ValidationError, TypeError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Backup validation failed: {exc}",
         )
 
-    try:
-        db.query(Transaction).delete()
-        db.query(Investment).delete()
-        db.flush()
-
-        inv_count = 0
-        tx_count = 0
-        for inv_schema, txs_raw in validated_entries:
-            inv = Investment(**inv_schema.model_dump())
-            db.add(inv)
-            db.flush()
-            inv_count += 1
-            for tx_raw in txs_raw:
-                tx_schema = TransactionCreate(investment_id=inv.id, **tx_raw)
-                tx = Transaction(**tx_schema.model_dump())
-                db.add(tx)
-                tx_count += 1
-        db.commit()
-    except Exception as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to restore backup: {exc}",
-        )
-
+    inv_count, tx_count = store.restore_all(validated_entries)
     return {"restored_investments": inv_count, "restored_transactions": tx_count}

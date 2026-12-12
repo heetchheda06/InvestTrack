@@ -18,10 +18,9 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy.orm import Session
 
-from .database import BASE_DIR, get_db
-from .models import User
+from .database import BASE_DIR
+from .store import get_store
 
 logger = logging.getLogger("investtrack.security")
 
@@ -29,6 +28,8 @@ _ph = PasswordHasher()
 
 SESSION_COOKIE_NAME = "investtrack_session"
 CSRF_COOKIE_NAME = "investtrack_csrf"
+COOKIE_SECURE = os.getenv("INVESTTRACK_COOKIE_SECURE", "false").lower() == "true"
+COOKIE_SAMESITE = "none" if COOKIE_SECURE else "lax"
 SESSION_MINUTES = 30
 STEP_TOKEN_MINUTES = 5
 MAX_FAILED_ATTEMPTS = 5
@@ -185,8 +186,8 @@ def decode_session_token(token: str) -> Optional[dict[str, Any]]:
 
 
 def get_current_user(
-    request: Request, db: Session = Depends(get_db)
-) -> User:
+    request: Request, store=Depends(get_store)
+):
     token = request.cookies.get(SESSION_COOKIE_NAME)
     if not token:
         raise HTTPException(
@@ -199,7 +200,7 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session expired or invalid. Please sign in again.",
         )
-    user = db.query(User).filter(User.id == int(payload["sub"])).first()
+    user = store.get_user_by_id(int(payload["sub"]))
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

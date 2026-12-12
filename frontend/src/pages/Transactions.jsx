@@ -61,8 +61,12 @@ export default function Transactions() {
     loadData();
   }, [startDate, endDate, txType, investmentId, search]);
 
-  const handleExportCsv = () => {
-    window.location.href = "/api/data/transactions/csv";
+  const handleExportCsv = async () => {
+    try {
+      await api.downloadTransactionsCsv();
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
   const handleImportCsv = async (e) => {

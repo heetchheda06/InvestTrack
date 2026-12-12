@@ -17,6 +17,9 @@ class Base(DeclarativeBase):
 
 
 def get_db():
+    if os.getenv("MONGODB_URI"):
+        yield None
+        return
     db = SessionLocal()
     try:
         yield db
