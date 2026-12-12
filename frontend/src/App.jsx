@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { api } from "./api/client";
+import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./components/Layout";
 import { ToastProvider } from "./components/ToastContext";
 import WealthLoader from "./components/WealthLoader";
@@ -164,9 +165,11 @@ function AppShell() {
 
   return (
     <div className="app-root">
-      <Suspense fallback={null}>
-        <ThreeBackground />
-      </Suspense>
+      <ErrorBoundary fallback={null}>
+        <Suspense fallback={null}>
+          <ThreeBackground />
+        </Suspense>
+      </ErrorBoundary>
       <div className="film-grain" aria-hidden="true" />
 
       <div className="ui-layer">

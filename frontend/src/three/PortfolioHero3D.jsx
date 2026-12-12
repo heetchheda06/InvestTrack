@@ -113,15 +113,14 @@ function CentralCore({ totalValue, returnPct, theme }) {
     <group>
       <mesh ref={coreRef}>
         <icosahedronGeometry args={[1.05, 2]} />
-        <meshPhysicalMaterial
+        <meshStandardMaterial
           color={theme === "dark" ? "#6366f1" : "#818cf8"}
           emissive="#4f46e5"
-          emissiveIntensity={0.35}
-          roughness={0.12}
-          metalness={0.2}
-          transmission={0.55}
+          emissiveIntensity={0.42}
+          roughness={0.18}
+          metalness={0.35}
           transparent
-          opacity={0.85}
+          opacity={0.82}
         />
       </mesh>
       <mesh rotation={[Math.PI / 2, 0, 0]}>

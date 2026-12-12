@@ -30,6 +30,7 @@ import { api } from "../api/client";
 import AlertsPanel from "../components/AlertsPanel";
 import AnimatedNumber from "../components/AnimatedNumber";
 import { AssetAvatar } from "../components/AssetBadge";
+import ErrorBoundary from "../components/ErrorBoundary";
 import InvestmentModal from "../components/InvestmentModal";
 import { DashboardSkeleton } from "../components/Skeleton";
 import TiltCard from "../components/TiltCard";
@@ -214,14 +215,16 @@ export default function Dashboard() {
       </div>
 
       {/* Interactive 3D Hero Planets */}
-      <Suspense fallback={<div className="skeleton skeleton-chart" style={{ marginBottom: "1.5rem" }} />}>
-        <PortfolioHero3D
-          summary={summary}
-          allocation={allocation}
-          gainers={top_gainers}
-          losers={top_losers}
-        />
-      </Suspense>
+      <ErrorBoundary fallback={null}>
+        <Suspense fallback={<div className="skeleton skeleton-chart" style={{ marginBottom: "1.5rem" }} />}>
+          <PortfolioHero3D
+            summary={summary}
+            allocation={allocation}
+            gainers={top_gainers}
+            losers={top_losers}
+          />
+        </Suspense>
+      </ErrorBoundary>
 
       {/* Summary KPIs with Tilt-on-Hover */}
       <div className="kpi-grid">

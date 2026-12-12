@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
-import { Bloom, EffectComposer, Vignette } from "@react-three/postprocessing";
 import * as THREE from "three";
 import { useScene } from "../context/SceneContext";
 import AmbientField from "./AmbientField";
@@ -68,28 +67,16 @@ export default function ThreeBackground() {
         frameloop={tabHidden ? "never" : "always"}
         gl={{ antialias: qualityTier !== "low", alpha: true, powerPreference: "high-performance" }}
       >
-        <ambientLight intensity={theme === "dark" ? 0.45 : 0.85} />
-        <directionalLight position={[6, 8, 5]} intensity={1.1} color="#ffffff" />
-        <pointLight position={[-4, 2, 4]} intensity={1.4} color="#6366f1" />
-        <pointLight position={[5, -3, 2]} intensity={1.0} color="#22d3ee" />
+        <ambientLight intensity={theme === "dark" ? 0.55 : 0.9} />
+        <directionalLight position={[6, 8, 5]} intensity={1.15} color="#ffffff" />
+        <pointLight position={[-4, 2, 4]} intensity={1.6} color="#6366f1" />
+        <pointLight position={[5, -3, 2]} intensity={1.2} color="#22d3ee" />
 
         <CameraRig sceneMode={sceneMode} vaultStep={vaultStep} />
         <AmbientField qualityTier={qualityTier} theme={theme} />
 
         {sceneMode === "login" && (
           <VaultScene vaultStep={vaultStep} pinLength={pinLength} theme={theme} />
-        )}
-
-        {qualityTier === "high" && (
-          <EffectComposer multisampling={0}>
-            <Bloom
-              intensity={theme === "dark" ? 0.55 : 0.25}
-              luminanceThreshold={0.55}
-              luminanceSmoothing={0.4}
-              mipmapBlur
-            />
-            <Vignette eskil={false} offset={0.22} darkness={theme === "dark" ? 0.5 : 0.18} />
-          </EffectComposer>
         )}
       </Canvas>
     </div>

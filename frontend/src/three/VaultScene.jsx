@@ -69,11 +69,10 @@ export default function VaultScene({ vaultStep = 1, pinLength = 0, theme = "dark
       <group ref={doorRef}>
         <mesh rotation={[Math.PI / 2, 0, 0]}>
           <cylinderGeometry args={[2.2, 2.2, 0.18, 48]} />
-          <meshPhysicalMaterial
+          <meshStandardMaterial
             color={theme === "dark" ? "#11182c" : "#e0e7ff"}
-            metalness={0.45}
-            roughness={0.25}
-            transmission={0.25}
+            metalness={0.5}
+            roughness={0.22}
             transparent
             opacity={0.78}
           />
