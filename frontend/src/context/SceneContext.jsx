@@ -40,7 +40,7 @@ export function SceneProvider({ children }) {
   );
 
   // Scene state for 3D camera & vault
-  const [sceneMode, setSceneMode] = useState("login");
+  const [sceneMode, setSceneMode] = useState("loader");
   const [vaultStep, setVaultStep] = useState(1);
   const [pinLength, setPinLength] = useState(0);
 
