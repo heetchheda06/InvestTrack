@@ -13,18 +13,30 @@ function getCsrfToken() {
 }
 
 async function request(path, options = {}) {
-  const method = (options.method || "GET").toUpperCase();
-  const headers = { ...(options.headers || {}) };
+  const { timeoutMs, ...fetchOptions } = options;
+  const method = (fetchOptions.method || "GET").toUpperCase();
+  const headers = { ...(fetchOptions.headers || {}) };
   if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
     const csrf = getCsrfToken();
     if (csrf) headers["X-CSRF-Token"] = csrf;
   }
 
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...options,
-    headers,
-    credentials: "include",
-  });
+  const controller = timeoutMs ? new AbortController() : null;
+  const timer = timeoutMs
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+
+  let res;
+  try {
+    res = await fetch(`${BASE_URL}${path}`, {
+      ...fetchOptions,
+      headers,
+      credentials: "include",
+      signal: controller ? controller.signal : undefined,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith("/auth/")) {
@@ -56,7 +68,7 @@ async function request(path, options = {}) {
 export const api = {
   // Auth
   getAuthMe: async () => {
-    const data = await request("/auth/me");
+    const data = await request("/auth/me", { timeoutMs: 6000 });
     if (data?.csrf_token) memoryCsrfToken = data.csrf_token;
     return data;
   },

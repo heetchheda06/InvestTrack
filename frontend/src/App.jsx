@@ -55,9 +55,9 @@ function AnimatedRoutes({ user }) {
 function AppShell() {
   const { setSceneMode, setVaultStep } = useScene();
   const [authState, setAuthState] = useState({
-    loading: true,
+    loading: false,
     authenticated: false,
-    needsSetup: false,
+    needsSetup: true,
     user: null,
     lockState: null,
   });
