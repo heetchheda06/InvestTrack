@@ -414,7 +414,7 @@ export default function LoginFlow({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Heet Patel"
+                placeholder="e.g. Alex Joseph"
               />
             </div>
             <div className="form-group">
@@ -437,7 +437,7 @@ export default function LoginFlow({
                 required
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="e.g. heet"
+                placeholder="e.g. alex"
               />
             </div>
             <div className="form-group">
