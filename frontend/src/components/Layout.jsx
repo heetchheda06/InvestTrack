@@ -10,25 +10,45 @@ import {
   LogOut,
   Moon,
   PieChart,
+  Plus,
   Settings as SettingsIcon,
   Sparkles,
   Sun,
   TrendingUp,
   User,
+  Users,
   X,
 } from "lucide-react";
 import { api } from "../api/client";
+import { parseProfileAvatar, useProfiles } from "../context/ProfileContext";
 import { useScene } from "../context/SceneContext";
+import { formatINR } from "../utils/format";
 import AlertsPanel from "./AlertsPanel";
 
 export default function Layout({ children, user, onLock, onLogout }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { theme, toggleTheme } = useScene();
+  const {
+    profiles,
+    activeProfile,
+    nonDefaultCount,
+    maxFamilyProfiles,
+    selectProfile,
+    unlockAndSelectProfile,
+  } = useProfiles();
   const [alerts, setAlerts] = useState([]);
   const [bellOpen, setBellOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [unlockModalProf, setUnlockModalProf] = useState(null);
+  const [unlockPin, setUnlockPin] = useState("");
+  const [unlockErr, setUnlockErr] = useState("");
+  const [familyPromptDismissed, setFamilyPromptDismissed] = useState(
+    () => localStorage.getItem("investtrack_family_prompt_dismissed") === "1"
+  );
   const profileRef = useRef(null);
+  const switcherRef = useRef(null);
 
   const loadAlerts = useCallback(async () => {
     try {
@@ -54,6 +74,9 @@ export default function Layout({ children, user, onLock, onLogout }) {
     const onDocClick = (e) => {
       if (profileRef.current && !profileRef.current.contains(e.target)) {
         setProfileOpen(false);
+      }
+      if (switcherRef.current && !switcherRef.current.contains(e.target)) {
+        setSwitcherOpen(false);
       }
     };
     document.addEventListener("mousedown", onDocClick);
@@ -113,6 +136,13 @@ export default function Layout({ children, user, onLock, onLogout }) {
             Smart Import
           </NavLink>
           <NavLink
+            to="/family"
+            className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}
+          >
+            <Users size={16} />
+            Family
+          </NavLink>
+          <NavLink
             to="/settings"
             className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}
           >
@@ -122,6 +152,122 @@ export default function Layout({ children, user, onLock, onLogout }) {
         </nav>
 
         <div className="topbar-actions">
+          {/* Active Family Profile Switcher */}
+          {activeProfile && (
+            <div className="profile-menu-wrap" ref={switcherRef}>
+              <button
+                type="button"
+                className="profile-trigger"
+                onClick={() => setSwitcherOpen((o) => !o)}
+                aria-expanded={switcherOpen}
+                aria-haspopup="menu"
+                title="Switch family profile"
+              >
+                <span
+                  style={{
+                    width: 24,
+                    height: 24,
+                    borderRadius: "50%",
+                    background: `${parseProfileAvatar(activeProfile.avatar).color}25`,
+                    border: `1.5px solid ${parseProfileAvatar(activeProfile.avatar).color}`,
+                    display: "grid",
+                    placeItems: "center",
+                    fontSize: "0.85rem",
+                  }}
+                >
+                  {parseProfileAvatar(activeProfile.avatar).emoji}
+                </span>
+                <span className="profile-name">{activeProfile.name}</span>
+                <ChevronDown size={14} />
+              </button>
+
+              {switcherOpen && (
+                <div className="profile-dropdown" role="menu" style={{ minWidth: 240 }}>
+                  <div className="profile-dropdown-header">
+                    <div style={{ fontWeight: 700, fontSize: "0.84rem" }}>Family Profiles</div>
+                    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                      {nonDefaultCount} of {maxFamilyProfiles} members used
+                    </div>
+                  </div>
+                  {profiles.map((p) => {
+                    const av = parseProfileAvatar(p.avatar);
+                    const isCur = p.id === activeProfile.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        role="menuitem"
+                        className="profile-dropdown-item"
+                        style={{
+                          justifyContent: "space-between",
+                          background: isCur ? "var(--primary-soft)" : undefined,
+                        }}
+                        onClick={() => {
+                          setSwitcherOpen(false);
+                          if (p.is_locked) {
+                            setUnlockModalProf(p);
+                            setUnlockPin("");
+                            setUnlockErr("");
+                          } else {
+                            selectProfile(p);
+                          }
+                        }}
+                      >
+                        <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                          <span>{av.emoji}</span>
+                          <span>{p.name}</span>
+                        </span>
+                        <span className="text-muted" style={{ fontSize: "0.75rem" }}>
+                          {p.is_locked ? <Lock size={12} /> : formatINR(p.current_value ?? 0, { compact: true })}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  <div style={{ borderTop: "1px solid var(--border)", margin: "0.25rem 0" }} />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="profile-dropdown-item"
+                    onClick={() => {
+                      setSwitcherOpen(false);
+                      navigate("/family");
+                    }}
+                  >
+                    <Users size={15} /> Family Overview
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="profile-dropdown-item"
+                    onClick={() => {
+                      setSwitcherOpen(false);
+                      navigate("/profiles");
+                    }}
+                  >
+                    <User size={15} /> Manage Profiles
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="profile-dropdown-item"
+                    disabled={nonDefaultCount >= maxFamilyProfiles}
+                    title={
+                      nonDefaultCount >= maxFamilyProfiles
+                        ? `Limit of ${maxFamilyProfiles} family profiles reached`
+                        : "Add a family member"
+                    }
+                    onClick={() => {
+                      setSwitcherOpen(false);
+                      navigate("/profiles");
+                    }}
+                  >
+                    <Plus size={15} /> Add member
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             className="btn btn-ghost btn-sm"
             onClick={() => navigate("/settings")}
@@ -243,7 +389,114 @@ export default function Layout({ children, user, onLock, onLogout }) {
         </div>
       </header>
 
-      <main className="main-content">{children}</main>
+      <main className="main-content">
+        {activeProfile && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: "0.75rem",
+              marginBottom: "1rem",
+            }}
+          >
+            <span
+              className="badge"
+              style={{
+                background: `${parseProfileAvatar(activeProfile.avatar).color}1f`,
+                color: parseProfileAvatar(activeProfile.avatar).color,
+                border: `1px solid ${parseProfileAvatar(activeProfile.avatar).color}44`,
+                padding: "0.35rem 0.75rem",
+                fontSize: "0.82rem",
+              }}
+            >
+              <span>{parseProfileAvatar(activeProfile.avatar).emoji}</span>
+              <span>
+                Active Profile: <strong>{activeProfile.name}</strong> ({activeProfile.relationship})
+              </span>
+            </span>
+
+            {profiles.length === 1 && !familyPromptDismissed && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "0.6rem",
+                  fontSize: "0.82rem",
+                  color: "var(--text-muted)",
+                }}
+              >
+                <span>Add your family members to track everyone&apos;s investments in one place.</span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => navigate("/profiles")}
+                >
+                  Add Members →
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  aria-label="Dismiss prompt"
+                  onClick={() => {
+                    localStorage.setItem("investtrack_family_prompt_dismissed", "1");
+                    setFamilyPromptDismissed(true);
+                  }}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {children}
+      </main>
+
+      {unlockModalProf && (
+        <div className="modal-backdrop" onClick={() => setUnlockModalProf(null)}>
+          <div className="modal-panel" style={{ maxWidth: 380 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 className="modal-title">Unlock {unlockModalProf.name}</h3>
+            </div>
+            {unlockErr && <div className="alert-banner alert-error">{unlockErr}</div>}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setUnlockErr("");
+                try {
+                  await unlockAndSelectProfile(unlockModalProf.id, unlockPin);
+                  setUnlockModalProf(null);
+                } catch (err) {
+                  setUnlockErr(err.message);
+                }
+              }}
+            >
+              <div className="form-group">
+                <label className="form-label">Profile PIN</label>
+                <input
+                  className="input"
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={unlockPin}
+                  onChange={(e) => setUnlockPin(e.target.value.replace(/\D/g, ""))}
+                  autoFocus
+                  required
+                />
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setUnlockModalProf(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  Unlock
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {bellOpen && (
         <div className="modal-backdrop" onClick={() => setBellOpen(false)}>

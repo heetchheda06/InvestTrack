@@ -12,13 +12,16 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .database import get_db
 from .models import (
+    MAX_FAMILY_PROFILES,
     AlertState,
     AppNotice,
+    AuditLog,
     AuthAttempt,
     ImportItem,
     ImportJob,
     Investment,
     OtpCode,
+    Profile,
     RecoveryCode,
     Transaction,
     User,
@@ -195,11 +198,149 @@ class SQLStore:
             attempt.last_failed_at = last_failed_at
         self.db.commit()
 
+    # --- Profiles & Audit ---
+    def ensure_default_profile(self, user_id: int, name: str = "Self") -> Profile:
+        prof = (
+            self.db.query(Profile)
+            .filter(Profile.owner_user_id == user_id, Profile.is_default.is_(True))
+            .first()
+        )
+        if prof:
+            return prof
+        existing_any = (
+            self.db.query(Profile)
+            .filter(Profile.owner_user_id == user_id)
+            .order_by(Profile.id.asc())
+            .first()
+        )
+        if existing_any:
+            existing_any.is_default = True
+            self.db.commit()
+            return existing_any
+        prof = Profile(
+            owner_user_id=user_id,
+            name="Self",
+            relationship="Self",
+            avatar=json.dumps({"color": "#6366f1", "emoji": "👤"}),
+            is_default=True,
+        )
+        self.db.add(prof)
+        self.db.commit()
+        self.db.refresh(prof)
+        return prof
+
+    def list_profiles(self, owner_user_id: int) -> list[Profile]:
+        self.ensure_default_profile(owner_user_id)
+        return (
+            self.db.query(Profile)
+            .filter(Profile.owner_user_id == owner_user_id)
+            .order_by(Profile.is_default.desc(), Profile.id.asc())
+            .all()
+        )
+
+    def count_non_default_profiles(self, owner_user_id: int) -> int:
+        return (
+            self.db.query(Profile)
+            .filter(Profile.owner_user_id == owner_user_id, Profile.is_default.is_(False))
+            .count()
+        )
+
+    def get_profile(
+        self, profile_id: int, owner_user_id: Optional[int] = None
+    ) -> Optional[Profile]:
+        q = self.db.query(Profile).filter(Profile.id == profile_id)
+        if owner_user_id is not None:
+            q = q.filter(Profile.owner_user_id == owner_user_id)
+        return q.first()
+
+    def create_profile(self, owner_user_id: int, data: dict[str, Any]) -> Profile:
+        is_default = bool(data.get("is_default", False))
+        if not is_default and self.count_non_default_profiles(owner_user_id) >= MAX_FAMILY_PROFILES:
+            raise ValueError(f"You've reached the limit of {MAX_FAMILY_PROFILES} family profiles.")
+        prof = Profile(owner_user_id=owner_user_id, **data)
+        self.db.add(prof)
+        self.db.commit()
+        self.db.refresh(prof)
+        return prof
+
+    def update_profile(
+        self, profile_id: int, owner_user_id: int, updates: dict[str, Any]
+    ) -> Optional[Profile]:
+        prof = self.get_profile(profile_id, owner_user_id=owner_user_id)
+        if not prof:
+            return None
+        for k, v in updates.items():
+            setattr(prof, k, v)
+        self.db.commit()
+        self.db.refresh(prof)
+        return prof
+
+    def delete_profile(self, profile_id: int, owner_user_id: int) -> bool:
+        prof = self.get_profile(profile_id, owner_user_id=owner_user_id)
+        if not prof or prof.is_default:
+            return False
+        self.db.query(ImportItem).filter(ImportItem.profile_id == profile_id).delete(synchronize_session=False)
+        self.db.query(ImportJob).filter(ImportJob.profile_id == profile_id).delete(synchronize_session=False)
+        self.db.query(AlertState).filter(AlertState.profile_id == profile_id).delete(synchronize_session=False)
+        self.db.query(Transaction).filter(Transaction.profile_id == profile_id).delete(synchronize_session=False)
+        self.db.query(Investment).filter(Investment.profile_id == profile_id).delete(synchronize_session=False)
+        self.db.delete(prof)
+        self.db.commit()
+        return True
+
+    def add_audit_log(
+        self,
+        user_id: int,
+        action: str,
+        target_id: Optional[str] = None,
+        details: Optional[str] = None,
+    ) -> None:
+        self.db.add(
+            AuditLog(
+                user_id=user_id,
+                action=action,
+                target_id=target_id,
+                details=details,
+            )
+        )
+        self.db.commit()
+
+    def migrate_family_profiles(self) -> None:
+        users = self.db.query(User).order_by(User.id.asc()).all()
+        if not users:
+            return
+        primary_user = users[0]
+        default_prof = self.ensure_default_profile(primary_user.id, primary_user.name)
+        for u in users[1:]:
+            self.ensure_default_profile(u.id, u.name)
+
+        self.db.query(Investment).filter(Investment.profile_id.is_(None)).update(
+            {Investment.profile_id: default_prof.id}, synchronize_session=False
+        )
+        self.db.query(Transaction).filter(Transaction.profile_id.is_(None)).update(
+            {Transaction.profile_id: default_prof.id}, synchronize_session=False
+        )
+        self.db.query(AlertState).filter(AlertState.profile_id.is_(None)).update(
+            {AlertState.profile_id: default_prof.id}, synchronize_session=False
+        )
+        self.db.query(ImportJob).filter(ImportJob.profile_id.is_(None)).update(
+            {ImportJob.profile_id: default_prof.id}, synchronize_session=False
+        )
+        self.db.query(ImportItem).filter(ImportItem.profile_id.is_(None)).update(
+            {ImportItem.profile_id: default_prof.id}, synchronize_session=False
+        )
+        self.db.commit()
+
     # --- Investments ---
     def list_investments(
-        self, asset_type: Optional[str] = None, search: Optional[str] = None
+        self,
+        asset_type: Optional[str] = None,
+        search: Optional[str] = None,
+        profile_id: Optional[int] = None,
     ) -> list[Investment]:
         q = self.db.query(Investment).options(selectinload(Investment.transactions))
+        if profile_id is not None:
+            q = q.filter(Investment.profile_id == profile_id)
         if asset_type:
             q = q.filter(Investment.asset_type == asset_type)
         if search:
@@ -211,13 +352,17 @@ class SQLStore:
             )
         return q.all()
 
-    def get_investment(self, investment_id: int) -> Optional[Investment]:
-        return (
+    def get_investment(
+        self, investment_id: int, profile_id: Optional[int] = None
+    ) -> Optional[Investment]:
+        q = (
             self.db.query(Investment)
             .options(selectinload(Investment.transactions))
             .filter(Investment.id == investment_id)
-            .first()
         )
+        if profile_id is not None:
+            q = q.filter(Investment.profile_id == profile_id)
+        return q.first()
 
     def create_investment(self, data: dict[str, Any]) -> Investment:
         inv = Investment(**data)
@@ -227,18 +372,26 @@ class SQLStore:
         return self.get_investment(inv.id)
 
     def update_investment(
-        self, investment_id: int, updates: dict[str, Any]
+        self,
+        investment_id: int,
+        updates: dict[str, Any],
+        profile_id: Optional[int] = None,
     ) -> Optional[Investment]:
-        inv = self.get_investment(investment_id)
+        inv = self.get_investment(investment_id, profile_id=profile_id)
         if not inv:
             return None
         for k, v in updates.items():
             setattr(inv, k, v)
         self.db.commit()
-        return self.get_investment(investment_id)
+        return self.get_investment(investment_id, profile_id=profile_id)
 
-    def delete_investment(self, investment_id: int) -> bool:
-        inv = self.db.query(Investment).filter(Investment.id == investment_id).first()
+    def delete_investment(
+        self, investment_id: int, profile_id: Optional[int] = None
+    ) -> bool:
+        q = self.db.query(Investment).filter(Investment.id == investment_id)
+        if profile_id is not None:
+            q = q.filter(Investment.profile_id == profile_id)
+        inv = q.first()
         if not inv:
             return False
         self.db.delete(inv)
@@ -254,12 +407,15 @@ class SQLStore:
         investment_id: Optional[int] = None,
         asset_type: Optional[str] = None,
         search: Optional[str] = None,
+        profile_id: Optional[int] = None,
     ) -> list[Transaction]:
         q = (
             self.db.query(Transaction)
             .options(joinedload(Transaction.investment))
             .join(Investment)
         )
+        if profile_id is not None:
+            q = q.filter(Investment.profile_id == profile_id)
         if start_date:
             q = q.filter(Transaction.date >= start_date)
         if end_date:
@@ -277,21 +433,34 @@ class SQLStore:
             )
         return q.order_by(Transaction.date.desc(), Transaction.id.desc()).all()
 
-    def get_transaction(self, transaction_id: int) -> Optional[Transaction]:
-        return (
+    def get_transaction(
+        self, transaction_id: int, profile_id: Optional[int] = None
+    ) -> Optional[Transaction]:
+        q = (
             self.db.query(Transaction)
             .options(joinedload(Transaction.investment))
             .filter(Transaction.id == transaction_id)
-            .first()
         )
+        if profile_id is not None:
+            q = q.join(Investment).filter(Investment.profile_id == profile_id)
+        return q.first()
 
     def create_transaction(self, data: dict[str, Any]) -> Transaction:
-        tx = Transaction(**data)
-        self.db.add(tx)
-        if data.get("type") == "maturity":
+        tx_data = dict(data)
+        if tx_data.get("profile_id") is None:
             inv = (
                 self.db.query(Investment)
-                .filter(Investment.id == data["investment_id"])
+                .filter(Investment.id == tx_data["investment_id"])
+                .first()
+            )
+            if inv and inv.profile_id is not None:
+                tx_data["profile_id"] = inv.profile_id
+        tx = Transaction(**tx_data)
+        self.db.add(tx)
+        if tx_data.get("type") == "maturity":
+            inv = (
+                self.db.query(Investment)
+                .filter(Investment.id == tx_data["investment_id"])
                 .first()
             )
             if inv:
@@ -300,18 +469,23 @@ class SQLStore:
         return self.get_transaction(tx.id)
 
     def update_transaction(
-        self, transaction_id: int, updates: dict[str, Any]
+        self,
+        transaction_id: int,
+        updates: dict[str, Any],
+        profile_id: Optional[int] = None,
     ) -> Optional[Transaction]:
-        tx = self.get_transaction(transaction_id)
+        tx = self.get_transaction(transaction_id, profile_id=profile_id)
         if not tx:
             return None
         for k, v in updates.items():
             setattr(tx, k, v)
         self.db.commit()
-        return self.get_transaction(transaction_id)
+        return self.get_transaction(transaction_id, profile_id=profile_id)
 
-    def delete_transaction(self, transaction_id: int) -> bool:
-        tx = self.db.query(Transaction).filter(Transaction.id == transaction_id).first()
+    def delete_transaction(
+        self, transaction_id: int, profile_id: Optional[int] = None
+    ) -> bool:
+        tx = self.get_transaction(transaction_id, profile_id=profile_id)
         if not tx:
             return False
         self.db.delete(tx)
@@ -319,8 +493,11 @@ class SQLStore:
         return True
 
     # --- Alerts ---
-    def list_alert_states(self) -> list[AlertState]:
-        return self.db.query(AlertState).all()
+    def list_alert_states(self, profile_id: Optional[int] = None) -> list[AlertState]:
+        q = self.db.query(AlertState)
+        if profile_id is not None:
+            q = q.filter(AlertState.profile_id == profile_id)
+        return q.all()
 
     def upsert_alert_state(
         self,
@@ -328,6 +505,7 @@ class SQLStore:
         alert_type: str,
         dismissed_at: Optional[datetime],
         snoozed_until: Optional[date],
+        profile_id: Optional[int] = None,
     ) -> None:
         state = (
             self.db.query(AlertState)
@@ -339,6 +517,7 @@ class SQLStore:
         )
         if state is None:
             state = AlertState(
+                profile_id=profile_id,
                 investment_id=investment_id,
                 alert_type=alert_type,
                 dismissed_at=dismissed_at,
@@ -351,36 +530,49 @@ class SQLStore:
         self.db.commit()
 
     # --- Bulk CSV & Backup/Restore ---
-    def export_all_for_backup(self) -> list[Investment]:
-        return (
-            self.db.query(Investment)
-            .options(selectinload(Investment.transactions))
-            .order_by(Investment.id.asc())
-            .all()
-        )
+    def export_all_for_backup(self, profile_id: Optional[int] = None) -> list[Investment]:
+        q = self.db.query(Investment).options(selectinload(Investment.transactions))
+        if profile_id is not None:
+            q = q.filter(Investment.profile_id == profile_id)
+        return q.order_by(Investment.id.asc()).all()
 
-    def export_all_transactions_asc(self) -> list[Transaction]:
-        return (
+    def export_all_transactions_asc(self, profile_id: Optional[int] = None) -> list[Transaction]:
+        q = (
             self.db.query(Transaction)
             .options(joinedload(Transaction.investment))
-            .order_by(Transaction.date.asc(), Transaction.id.asc())
-            .all()
+            .join(Investment)
         )
+        if profile_id is not None:
+            q = q.filter(Investment.profile_id == profile_id)
+        return q.order_by(Transaction.date.asc(), Transaction.id.asc()).all()
 
-    def restore_all(self, entries: list[tuple[dict[str, Any], list[dict[str, Any]]]]) -> tuple[int, int]:
-        self.db.query(Transaction).delete()
-        self.db.query(Investment).delete()
+    def restore_all(
+        self,
+        entries: list[tuple[dict[str, Any], list[dict[str, Any]]]],
+        profile_id: Optional[int] = None,
+    ) -> tuple[int, int]:
+        if profile_id is not None:
+            self.db.query(Transaction).filter(Transaction.profile_id == profile_id).delete(synchronize_session=False)
+            self.db.query(Investment).filter(Investment.profile_id == profile_id).delete(synchronize_session=False)
+        else:
+            self.db.query(Transaction).delete()
+            self.db.query(Investment).delete()
         self.db.flush()
         inv_count = 0
         tx_count = 0
         for inv_data, txs_data in entries:
-            inv = Investment(**inv_data)
+            inv_copy = dict(inv_data)
+            if profile_id is not None and inv_copy.get("profile_id") is None:
+                inv_copy["profile_id"] = profile_id
+            inv = Investment(**inv_copy)
             self.db.add(inv)
             self.db.flush()
             inv_count += 1
             for tx_data in txs_data:
                 tx_data_copy = dict(tx_data)
                 tx_data_copy["investment_id"] = inv.id
+                if inv.profile_id is not None:
+                    tx_data_copy["profile_id"] = inv.profile_id
                 self.db.add(Transaction(**tx_data_copy))
                 tx_count += 1
         self.db.commit()
@@ -450,9 +642,11 @@ class SQLStore:
         status: str,
         file_names_json: str,
         expires_at: datetime,
+        profile_id: Optional[int] = None,
     ) -> ImportJob:
         job = ImportJob(
             id=job_id,
+            profile_id=profile_id,
             status=status,
             file_names_json=file_names_json,
             expires_at=expires_at,
@@ -461,13 +655,17 @@ class SQLStore:
         self.db.commit()
         return self.get_import_job(job_id)
 
-    def get_import_job(self, job_id: str) -> Optional[ImportJob]:
-        return (
+    def get_import_job(
+        self, job_id: str, profile_id: Optional[int] = None
+    ) -> Optional[ImportJob]:
+        q = (
             self.db.query(ImportJob)
             .options(selectinload(ImportJob.items))
             .filter(ImportJob.id == job_id)
-            .first()
         )
+        if profile_id is not None:
+            q = q.filter(ImportJob.profile_id == profile_id)
+        return q.first()
 
     def update_import_job(self, job_id: str, updates: dict[str, Any]) -> Optional[ImportJob]:
         job = self.db.query(ImportJob).filter(ImportJob.id == job_id).first()
@@ -478,16 +676,25 @@ class SQLStore:
         self.db.commit()
         return self.get_import_job(job_id)
 
-    def replace_import_items(self, job_id: str, items: list[dict[str, Any]]) -> list[ImportItem]:
+    def replace_import_items(
+        self, job_id: str, items: list[dict[str, Any]], profile_id: Optional[int] = None
+    ) -> list[ImportItem]:
         self.db.query(ImportItem).filter(ImportItem.job_id == job_id).delete()
+        job = self.db.query(ImportJob).filter(ImportJob.id == job_id).first()
+        eff_profile = profile_id if profile_id is not None else (job.profile_id if job else None)
         for item_data in items:
-            self.db.add(ImportItem(job_id=job_id, **item_data))
+            self.db.add(ImportItem(job_id=job_id, profile_id=eff_profile, **item_data))
         self.db.commit()
         job = self.get_import_job(job_id)
         return job.items if job else []
 
-    def update_import_item(self, item_id: int, updates: dict[str, Any]) -> Optional[ImportItem]:
-        item = self.db.query(ImportItem).filter(ImportItem.id == item_id).first()
+    def update_import_item(
+        self, item_id: int, updates: dict[str, Any], profile_id: Optional[int] = None
+    ) -> Optional[ImportItem]:
+        q = self.db.query(ImportItem).filter(ImportItem.id == item_id)
+        if profile_id is not None:
+            q = q.filter(ImportItem.profile_id == profile_id)
+        item = q.first()
         if not item:
             return None
         for k, v in updates.items():
@@ -496,17 +703,16 @@ class SQLStore:
         self.db.refresh(item)
         return item
 
-    def undo_import_batch(self, batch_id: str) -> dict[str, int]:
-        tx_deleted = (
-            self.db.query(Transaction)
-            .filter(Transaction.import_batch_id == batch_id)
-            .delete(synchronize_session=False)
-        )
-        inv_deleted = (
-            self.db.query(Investment)
-            .filter(Investment.import_batch_id == batch_id)
-            .delete(synchronize_session=False)
-        )
+    def undo_import_batch(
+        self, batch_id: str, profile_id: Optional[int] = None
+    ) -> dict[str, int]:
+        tx_q = self.db.query(Transaction).filter(Transaction.import_batch_id == batch_id)
+        inv_q = self.db.query(Investment).filter(Investment.import_batch_id == batch_id)
+        if profile_id is not None:
+            tx_q = tx_q.filter(Transaction.profile_id == profile_id)
+            inv_q = inv_q.filter(Investment.profile_id == profile_id)
+        tx_deleted = tx_q.delete(synchronize_session=False)
+        inv_deleted = inv_q.delete(synchronize_session=False)
         self.db.commit()
         return {"deleted_investments": inv_deleted, "deleted_transactions": tx_deleted}
 
@@ -772,6 +978,145 @@ class MongoStore:
             upsert=True,
         )
 
+    # --- Profiles & Audit ---
+    @staticmethod
+    def _doc_to_profile(doc: Optional[dict]) -> Optional[SimpleNamespace]:
+        if not doc:
+            return None
+        return SimpleNamespace(
+            id=doc["id"],
+            owner_user_id=doc["owner_user_id"],
+            name=doc["name"],
+            relationship=doc.get("relationship", "Self"),
+            avatar=doc.get("avatar"),
+            dob=_to_date(doc.get("dob")),
+            notes=doc.get("notes"),
+            pin_hash=doc.get("pin_hash"),
+            is_default=bool(doc.get("is_default", False)),
+            created_at=_to_dt(doc.get("created_at")) or _utc_now(),
+            updated_at=_to_dt(doc.get("updated_at")) or _utc_now(),
+        )
+
+    def ensure_default_profile(self, user_id: int, name: str = "Self") -> SimpleNamespace:
+        doc = self.db["profiles"].find_one({"owner_user_id": user_id, "is_default": True})
+        if doc:
+            return self._doc_to_profile(doc)
+        any_doc = self.db["profiles"].find_one({"owner_user_id": user_id}, sort=[("id", 1)])
+        if any_doc:
+            self.db["profiles"].update_one({"id": any_doc["id"]}, {"$set": {"is_default": True}})
+            any_doc["is_default"] = True
+            return self._doc_to_profile(any_doc)
+        now = _utc_now()
+        new_doc = {
+            "id": self._next_id("profiles"),
+            "owner_user_id": user_id,
+            "name": "Self",
+            "relationship": "Self",
+            "avatar": json.dumps({"color": "#6366f1", "emoji": "👤"}),
+            "dob": None,
+            "notes": None,
+            "pin_hash": None,
+            "is_default": True,
+            "created_at": now,
+            "updated_at": now,
+        }
+        self.db["profiles"].insert_one(new_doc)
+        return self._doc_to_profile(new_doc)
+
+    def list_profiles(self, owner_user_id: int) -> list[SimpleNamespace]:
+        self.ensure_default_profile(owner_user_id)
+        docs = list(
+            self.db["profiles"]
+            .find({"owner_user_id": owner_user_id})
+            .sort([("is_default", -1), ("id", 1)])
+        )
+        return [self._doc_to_profile(d) for d in docs]
+
+    def count_non_default_profiles(self, owner_user_id: int) -> int:
+        return self.db["profiles"].count_documents(
+            {"owner_user_id": owner_user_id, "is_default": {"$ne": True}}
+        )
+
+    def get_profile(
+        self, profile_id: int, owner_user_id: Optional[int] = None
+    ) -> Optional[SimpleNamespace]:
+        q: dict[str, Any] = {"id": profile_id}
+        if owner_user_id is not None:
+            q["owner_user_id"] = owner_user_id
+        return self._doc_to_profile(self.db["profiles"].find_one(q))
+
+    def create_profile(self, owner_user_id: int, data: dict[str, Any]) -> SimpleNamespace:
+        is_default = bool(data.get("is_default", False))
+        if not is_default and self.count_non_default_profiles(owner_user_id) >= MAX_FAMILY_PROFILES:
+            raise ValueError(f"You've reached the limit of {MAX_FAMILY_PROFILES} family profiles.")
+        now = _utc_now()
+        doc = dict(data)
+        doc["id"] = self._next_id("profiles")
+        doc["owner_user_id"] = owner_user_id
+        doc["dob"] = _ser_date(doc.get("dob"))
+        doc.setdefault("is_default", False)
+        doc["created_at"] = now
+        doc["updated_at"] = now
+        self.db["profiles"].insert_one(doc)
+        return self._doc_to_profile(doc)
+
+    def update_profile(
+        self, profile_id: int, owner_user_id: int, updates: dict[str, Any]
+    ) -> Optional[SimpleNamespace]:
+        upd = dict(updates)
+        if "dob" in upd:
+            upd["dob"] = _ser_date(upd["dob"])
+        upd["updated_at"] = _utc_now()
+        res = self.db["profiles"].update_one(
+            {"id": profile_id, "owner_user_id": owner_user_id}, {"$set": upd}
+        )
+        if res.matched_count == 0:
+            return None
+        return self.get_profile(profile_id, owner_user_id=owner_user_id)
+
+    def delete_profile(self, profile_id: int, owner_user_id: int) -> bool:
+        prof = self.get_profile(profile_id, owner_user_id=owner_user_id)
+        if not prof or prof.is_default:
+            return False
+        self.db["import_items"].delete_many({"profile_id": profile_id})
+        self.db["import_jobs"].delete_many({"profile_id": profile_id})
+        self.db["alert_states"].delete_many({"profile_id": profile_id})
+        self.db["transactions"].delete_many({"profile_id": profile_id})
+        self.db["investments"].delete_many({"profile_id": profile_id})
+        self.db["profiles"].delete_one({"id": profile_id, "owner_user_id": owner_user_id})
+        return True
+
+    def add_audit_log(
+        self,
+        user_id: int,
+        action: str,
+        target_id: Optional[str] = None,
+        details: Optional[str] = None,
+    ) -> None:
+        self.db["audit_logs"].insert_one(
+            {
+                "id": self._next_id("audit_logs"),
+                "user_id": user_id,
+                "action": action,
+                "target_id": target_id,
+                "details": details,
+                "created_at": _utc_now(),
+            }
+        )
+
+    def migrate_family_profiles(self) -> None:
+        users = list(self.db["users"].find({}).sort("id", 1))
+        if not users:
+            return
+        default_prof = self.ensure_default_profile(users[0]["id"], users[0]["name"])
+        for u in users[1:]:
+            self.ensure_default_profile(u["id"], u["name"])
+        for coll in ("investments", "transactions", "alert_states", "import_jobs", "import_items"):
+            self.db[coll].update_many(
+                {"$or": [{"profile_id": None}, {"profile_id": {"$exists": False}}]},
+                {"$set": {"profile_id": default_prof.id}},
+            )
+
     # --- Investments ---
     def _attach_txs(self, inv_docs: list[dict]) -> list[SimpleNamespace]:
         if not inv_docs:
@@ -788,9 +1133,14 @@ class MongoStore:
         return [self._doc_to_inv(d, by_inv.get(d["id"], [])) for d in inv_docs]
 
     def list_investments(
-        self, asset_type: Optional[str] = None, search: Optional[str] = None
+        self,
+        asset_type: Optional[str] = None,
+        search: Optional[str] = None,
+        profile_id: Optional[int] = None,
     ) -> list[SimpleNamespace]:
         q: dict[str, Any] = {}
+        if profile_id is not None:
+            q["profile_id"] = profile_id
         if asset_type:
             q["asset_type"] = asset_type
         if search:
@@ -803,8 +1153,13 @@ class MongoStore:
         docs = list(self.db["investments"].find(q))
         return self._attach_txs(docs)
 
-    def get_investment(self, investment_id: int) -> Optional[SimpleNamespace]:
-        doc = self.db["investments"].find_one({"id": investment_id})
+    def get_investment(
+        self, investment_id: int, profile_id: Optional[int] = None
+    ) -> Optional[SimpleNamespace]:
+        q: dict[str, Any] = {"id": investment_id}
+        if profile_id is not None:
+            q["profile_id"] = profile_id
+        doc = self.db["investments"].find_one(q)
         if not doc:
             return None
         return self._attach_txs([doc])[0]
@@ -826,20 +1181,31 @@ class MongoStore:
         return self._doc_to_inv(doc, [])
 
     def update_investment(
-        self, investment_id: int, updates: dict[str, Any]
+        self,
+        investment_id: int,
+        updates: dict[str, Any],
+        profile_id: Optional[int] = None,
     ) -> Optional[SimpleNamespace]:
         upd = dict(updates)
         for dfield in ("start_date", "maturity_date", "sip_start_date", "sip_end_date", "sip_stop_date"):
             if dfield in upd:
                 upd[dfield] = _ser_date(upd[dfield])
         upd["updated_at"] = _utc_now()
-        res = self.db["investments"].update_one({"id": investment_id}, {"$set": upd})
+        q: dict[str, Any] = {"id": investment_id}
+        if profile_id is not None:
+            q["profile_id"] = profile_id
+        res = self.db["investments"].update_one(q, {"$set": upd})
         if res.matched_count == 0:
             return None
-        return self.get_investment(investment_id)
+        return self.get_investment(investment_id, profile_id=profile_id)
 
-    def delete_investment(self, investment_id: int) -> bool:
-        res = self.db["investments"].delete_one({"id": investment_id})
+    def delete_investment(
+        self, investment_id: int, profile_id: Optional[int] = None
+    ) -> bool:
+        q: dict[str, Any] = {"id": investment_id}
+        if profile_id is not None:
+            q["profile_id"] = profile_id
+        res = self.db["investments"].delete_one(q)
         if res.deleted_count == 0:
             return False
         self.db["transactions"].delete_many({"investment_id": investment_id})
@@ -855,10 +1221,14 @@ class MongoStore:
         investment_id: Optional[int] = None,
         asset_type: Optional[str] = None,
         search: Optional[str] = None,
+        profile_id: Optional[int] = None,
     ) -> list[SimpleNamespace]:
+        inv_q: dict[str, Any] = {}
+        if profile_id is not None:
+            inv_q["profile_id"] = profile_id
         inv_map = {
             d["id"]: self._doc_to_inv(d, [])
-            for d in self.db["investments"].find({})
+            for d in self.db["investments"].find(inv_q)
         }
         q: dict[str, Any] = {}
         if start_date or end_date:
@@ -888,11 +1258,15 @@ class MongoStore:
             results.append(self._doc_to_tx(d, inv))
         return results
 
-    def get_transaction(self, transaction_id: int) -> Optional[SimpleNamespace]:
+    def get_transaction(
+        self, transaction_id: int, profile_id: Optional[int] = None
+    ) -> Optional[SimpleNamespace]:
         doc = self.db["transactions"].find_one({"id": transaction_id})
         if not doc:
             return None
         inv_doc = self.db["investments"].find_one({"id": doc["investment_id"]})
+        if profile_id is not None and (not inv_doc or inv_doc.get("profile_id") != profile_id):
+            return None
         inv = self._doc_to_inv(inv_doc, []) if inv_doc else None
         return self._doc_to_tx(doc, inv)
 
@@ -900,6 +1274,10 @@ class MongoStore:
         doc = dict(data)
         doc["id"] = self._next_id("transactions")
         doc["date"] = _ser_date(doc["date"])
+        if doc.get("profile_id") is None:
+            inv_doc = self.db["investments"].find_one({"id": doc["investment_id"]})
+            if inv_doc and inv_doc.get("profile_id") is not None:
+                doc["profile_id"] = inv_doc["profile_id"]
         doc["created_at"] = _utc_now()
         self.db["transactions"].insert_one(doc)
         if doc.get("type") == "maturity":
@@ -910,23 +1288,35 @@ class MongoStore:
         return self.get_transaction(doc["id"])
 
     def update_transaction(
-        self, transaction_id: int, updates: dict[str, Any]
+        self,
+        transaction_id: int,
+        updates: dict[str, Any],
+        profile_id: Optional[int] = None,
     ) -> Optional[SimpleNamespace]:
+        if profile_id is not None and not self.get_transaction(transaction_id, profile_id=profile_id):
+            return None
         upd = dict(updates)
         if "date" in upd:
             upd["date"] = _ser_date(upd["date"])
         res = self.db["transactions"].update_one({"id": transaction_id}, {"$set": upd})
         if res.matched_count == 0:
             return None
-        return self.get_transaction(transaction_id)
+        return self.get_transaction(transaction_id, profile_id=profile_id)
 
-    def delete_transaction(self, transaction_id: int) -> bool:
+    def delete_transaction(
+        self, transaction_id: int, profile_id: Optional[int] = None
+    ) -> bool:
+        if profile_id is not None and not self.get_transaction(transaction_id, profile_id=profile_id):
+            return False
         res = self.db["transactions"].delete_one({"id": transaction_id})
         return res.deleted_count > 0
 
     # --- Alerts ---
-    def list_alert_states(self) -> list[SimpleNamespace]:
-        docs = self.db["alert_states"].find({})
+    def list_alert_states(self, profile_id: Optional[int] = None) -> list[SimpleNamespace]:
+        q: dict[str, Any] = {}
+        if profile_id is not None:
+            q["profile_id"] = profile_id
+        docs = self.db["alert_states"].find(q)
         return [
             SimpleNamespace(
                 id=d.get("id", 0),
@@ -944,42 +1334,67 @@ class MongoStore:
         alert_type: str,
         dismissed_at: Optional[datetime],
         snoozed_until: Optional[date],
+        profile_id: Optional[int] = None,
     ) -> None:
+        upd: dict[str, Any] = {
+            "dismissed_at": dismissed_at,
+            "snoozed_until": _ser_date(snoozed_until),
+        }
+        if profile_id is not None:
+            upd["profile_id"] = profile_id
         self.db["alert_states"].update_one(
             {"investment_id": investment_id, "alert_type": alert_type},
-            {
-                "$set": {
-                    "dismissed_at": dismissed_at,
-                    "snoozed_until": _ser_date(snoozed_until),
-                }
-            },
+            {"$set": upd},
             upsert=True,
         )
 
     # --- Bulk CSV & Backup/Restore ---
-    def export_all_for_backup(self) -> list[SimpleNamespace]:
-        docs = list(self.db["investments"].find({}).sort("id", 1))
+    def export_all_for_backup(self, profile_id: Optional[int] = None) -> list[SimpleNamespace]:
+        q: dict[str, Any] = {}
+        if profile_id is not None:
+            q["profile_id"] = profile_id
+        docs = list(self.db["investments"].find(q).sort("id", 1))
         return self._attach_txs(docs)
 
-    def export_all_transactions_asc(self) -> list[SimpleNamespace]:
+    def export_all_transactions_asc(self, profile_id: Optional[int] = None) -> list[SimpleNamespace]:
+        inv_q: dict[str, Any] = {}
+        if profile_id is not None:
+            inv_q["profile_id"] = profile_id
         inv_map = {
             d["id"]: self._doc_to_inv(d, [])
-            for d in self.db["investments"].find({})
+            for d in self.db["investments"].find(inv_q)
         }
         docs = list(self.db["transactions"].find({}).sort([("date", 1), ("id", 1)]))
-        return [self._doc_to_tx(d, inv_map.get(d["investment_id"])) for d in docs]
+        return [
+            self._doc_to_tx(d, inv_map[d["investment_id"]])
+            for d in docs
+            if d["investment_id"] in inv_map
+        ]
 
-    def restore_all(self, entries: list[tuple[dict[str, Any], list[dict[str, Any]]]]) -> tuple[int, int]:
-        self.db["transactions"].delete_many({})
-        self.db["investments"].delete_many({})
+    def restore_all(
+        self,
+        entries: list[tuple[dict[str, Any], list[dict[str, Any]]]],
+        profile_id: Optional[int] = None,
+    ) -> tuple[int, int]:
+        if profile_id is not None:
+            self.db["transactions"].delete_many({"profile_id": profile_id})
+            self.db["investments"].delete_many({"profile_id": profile_id})
+        else:
+            self.db["transactions"].delete_many({})
+            self.db["investments"].delete_many({})
         inv_count = 0
         tx_count = 0
         for inv_data, txs_data in entries:
-            inv = self.create_investment(inv_data)
+            inv_copy = dict(inv_data)
+            if profile_id is not None and inv_copy.get("profile_id") is None:
+                inv_copy["profile_id"] = profile_id
+            inv = self.create_investment(inv_copy)
             inv_count += 1
             for tx_data in txs_data:
                 tx_copy = dict(tx_data)
                 tx_copy["investment_id"] = inv.id
+                if inv_copy.get("profile_id") is not None:
+                    tx_copy["profile_id"] = inv_copy["profile_id"]
                 self.create_transaction(tx_copy)
                 tx_count += 1
         return inv_count, tx_count
@@ -1055,10 +1470,12 @@ class MongoStore:
         status: str,
         file_names_json: str,
         expires_at: datetime,
+        profile_id: Optional[int] = None,
     ) -> SimpleNamespace:
         now = _utc_now()
         doc = {
             "id": job_id,
+            "profile_id": profile_id,
             "status": status,
             "file_names_json": file_names_json,
             "summary_json": None,
@@ -1070,8 +1487,13 @@ class MongoStore:
         self.db["import_jobs"].insert_one(doc)
         return self.get_import_job(job_id)
 
-    def get_import_job(self, job_id: str) -> Optional[SimpleNamespace]:
-        doc = self.db["import_jobs"].find_one({"id": job_id})
+    def get_import_job(
+        self, job_id: str, profile_id: Optional[int] = None
+    ) -> Optional[SimpleNamespace]:
+        q: dict[str, Any] = {"id": job_id}
+        if profile_id is not None:
+            q["profile_id"] = profile_id
+        doc = self.db["import_jobs"].find_one(q)
         if not doc:
             return None
         item_docs = list(self.db["import_items"].find({"job_id": job_id}).sort("id", 1))
@@ -1112,18 +1534,28 @@ class MongoStore:
             return None
         return self.get_import_job(job_id)
 
-    def replace_import_items(self, job_id: str, items: list[dict[str, Any]]) -> list[SimpleNamespace]:
+    def replace_import_items(
+        self, job_id: str, items: list[dict[str, Any]], profile_id: Optional[int] = None
+    ) -> list[SimpleNamespace]:
         self.db["import_items"].delete_many({"job_id": job_id})
+        job_doc = self.db["import_jobs"].find_one({"id": job_id})
+        eff_profile = profile_id if profile_id is not None else (job_doc.get("profile_id") if job_doc else None)
         for item_data in items:
             doc = dict(item_data)
             doc["id"] = self._next_id("import_items")
             doc["job_id"] = job_id
+            doc["profile_id"] = eff_profile
             self.db["import_items"].insert_one(doc)
         job = self.get_import_job(job_id)
         return job.items if job else []
 
-    def update_import_item(self, item_id: int, updates: dict[str, Any]) -> Optional[SimpleNamespace]:
-        res = self.db["import_items"].update_one({"id": item_id}, {"$set": dict(updates)})
+    def update_import_item(
+        self, item_id: int, updates: dict[str, Any], profile_id: Optional[int] = None
+    ) -> Optional[SimpleNamespace]:
+        q: dict[str, Any] = {"id": item_id}
+        if profile_id is not None:
+            q["profile_id"] = profile_id
+        res = self.db["import_items"].update_one(q, {"$set": dict(updates)})
         if res.matched_count == 0:
             return None
         d = self.db["import_items"].find_one({"id": item_id})
@@ -1142,9 +1574,16 @@ class MongoStore:
             needs_attention=bool(d.get("needs_attention", False)),
         )
 
-    def undo_import_batch(self, batch_id: str) -> dict[str, int]:
-        tx_res = self.db["transactions"].delete_many({"import_batch_id": batch_id})
-        inv_res = self.db["investments"].delete_many({"import_batch_id": batch_id})
+    def undo_import_batch(
+        self, batch_id: str, profile_id: Optional[int] = None
+    ) -> dict[str, int]:
+        tx_q: dict[str, Any] = {"import_batch_id": batch_id}
+        inv_q: dict[str, Any] = {"import_batch_id": batch_id}
+        if profile_id is not None:
+            tx_q["profile_id"] = profile_id
+            inv_q["profile_id"] = profile_id
+        tx_res = self.db["transactions"].delete_many(tx_q)
+        inv_res = self.db["investments"].delete_many(inv_q)
         return {
             "deleted_investments": int(inv_res.deleted_count),
             "deleted_transactions": int(tx_res.deleted_count),

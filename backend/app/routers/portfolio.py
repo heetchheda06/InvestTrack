@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from ..calculations import calculate_portfolio_summary
 from ..schemas import AssetType
+from ..security import get_active_profile
 from ..store import get_store
 
 router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
@@ -14,9 +15,12 @@ router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
 def get_portfolio_summary(
     asset_type: Optional[AssetType] = None,
     search: Optional[str] = None,
+    profile=Depends(get_active_profile),
     store=Depends(get_store),
 ):
-    investments = store.list_investments(asset_type=asset_type, search=search)
+    investments = store.list_investments(
+        asset_type=asset_type, search=search, profile_id=profile.id
+    )
     summary = calculate_portfolio_summary(investments)
     notices = store.list_active_notices()
     summary["migration_notices"] = [

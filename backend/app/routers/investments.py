@@ -15,6 +15,7 @@ from ..schemas import (
     SipStatusUpdate,
     TransactionResponse,
 )
+from ..security import get_active_profile
 from ..store import get_store
 
 router = APIRouter(prefix="/api/investments", tags=["investments"])
@@ -73,9 +74,12 @@ def list_investments(
     search: Optional[str] = None,
     sort_by: str = Query(default="current_value"),
     sort_dir: str = Query(default="desc"),
+    profile=Depends(get_active_profile),
     store=Depends(get_store),
 ):
-    raw_items = store.list_investments(asset_type=asset_type, search=search)
+    raw_items = store.list_investments(
+        asset_type=asset_type, search=search, profile_id=profile.id
+    )
     items = [_serialize_investment(inv) for inv in raw_items]
 
     reverse = sort_dir.lower() != "asc"
@@ -99,8 +103,13 @@ def list_investments(
 
 
 @router.post("", response_model=InvestmentResponse, status_code=status.HTTP_201_CREATED)
-def create_investment(payload: InvestmentCreate, store=Depends(get_store)):
+def create_investment(
+    payload: InvestmentCreate,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
     data = payload.model_dump()
+    data["profile_id"] = profile.id
     if data.get("asset_type") == "fd":
         calc_mat, _, _, calc_mat_date = calculate_fd_maturity(
             principal=data.get("principal_amount"),
@@ -120,8 +129,12 @@ def create_investment(payload: InvestmentCreate, store=Depends(get_store)):
 
 
 @router.get("/{investment_id}", response_model=InvestmentDetailResponse)
-def get_investment(investment_id: int, store=Depends(get_store)):
-    inv = store.get_investment(investment_id)
+def get_investment(
+    investment_id: int,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
+    inv = store.get_investment(investment_id, profile_id=profile.id)
     if not inv:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
 
@@ -148,9 +161,12 @@ def get_investment(investment_id: int, store=Depends(get_store)):
 
 @router.put("/{investment_id}", response_model=InvestmentResponse)
 def update_investment(
-    investment_id: int, payload: InvestmentUpdate, store=Depends(get_store)
+    investment_id: int,
+    payload: InvestmentUpdate,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
 ):
-    inv = store.get_investment(investment_id)
+    inv = store.get_investment(investment_id, profile_id=profile.id)
     if not inv:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
 
@@ -163,15 +179,18 @@ def update_investment(
             detail="Maturity date cannot be earlier than start date.",
         )
 
-    updated = store.update_investment(investment_id, updates)
+    updated = store.update_investment(investment_id, updates, profile_id=profile.id)
     return _serialize_investment(updated)
 
 
 @router.patch("/{investment_id}/sip-status", response_model=InvestmentResponse)
 def update_sip_status(
-    investment_id: int, payload: SipStatusUpdate, store=Depends(get_store)
+    investment_id: int,
+    payload: SipStatusUpdate,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
 ):
-    inv = store.get_investment(investment_id)
+    inv = store.get_investment(investment_id, profile_id=profile.id)
     if not inv:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
     if inv.asset_type != "mutual_fund":
@@ -193,13 +212,16 @@ def update_sip_status(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="SIP amount > 0 is required to resume an active SIP.",
             )
-    updated = store.update_investment(investment_id, updates)
+    updated = store.update_investment(investment_id, updates, profile_id=profile.id)
     return _serialize_investment(updated)
 
 
 @router.patch("/{investment_id}/value", response_model=InvestmentResponse)
 def quick_update_value(
-    investment_id: int, payload: QuickValueUpdate, store=Depends(get_store)
+    investment_id: int,
+    payload: QuickValueUpdate,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
 ):
     updates = {}
     if payload.current_price is not None:
@@ -207,14 +229,18 @@ def quick_update_value(
     if payload.current_value is not None:
         updates["current_value"] = payload.current_value
 
-    updated = store.update_investment(investment_id, updates)
+    updated = store.update_investment(investment_id, updates, profile_id=profile.id)
     if not updated:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
     return _serialize_investment(updated)
 
 
 @router.delete("/{investment_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_investment(investment_id: int, store=Depends(get_store)):
-    if not store.delete_investment(investment_id):
+def delete_investment(
+    investment_id: int,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
+    if not store.delete_investment(investment_id, profile_id=profile.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
     return None

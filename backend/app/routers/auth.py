@@ -13,6 +13,7 @@ from ..security import (
     LOCKOUT_MINUTES,
     MAX_FAILED_ATTEMPTS,
     OTP_EXPIRY_MINUTES,
+    PROFILE_UNLOCK_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     SESSION_MINUTES,
     create_session_token,
@@ -119,6 +120,9 @@ def _clear_session_cookies(response: Response) -> None:
     )
     response.delete_cookie(
         CSRF_COOKIE_NAME, path="/", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE
+    )
+    response.delete_cookie(
+        PROFILE_UNLOCK_COOKIE_NAME, path="/", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE
     )
 
 
@@ -359,6 +363,7 @@ def setup_account(payload: SetupRequest, store=Depends(get_store)):
 
     recovery_codes = generate_recovery_codes(8)
     store.create_recovery_codes(user.id, [hash_secret(c) for c in recovery_codes])
+    store.ensure_default_profile(user.id, user.name)
 
     step_token = create_step_token(user.id, "step1_done", needs_pin_setup=True)
     return {
@@ -451,6 +456,7 @@ def login_with_google(
             store.create_recovery_codes(
                 user.id, [hash_secret(c) for c in recovery_codes]
             )
+            store.ensure_default_profile(user.id, user.name)
 
     _clear_failures(store, "step1", key)
     logger.info("Google Step 1 sign-in: user_id=%s", user.id)

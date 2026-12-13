@@ -4,11 +4,17 @@ import { api } from "../api/client";
 import { PasswordInput } from "../components/AuthWidgets";
 import GoogleButton from "../components/GoogleButton";
 import { useToast } from "../components/ToastContext";
+import { useProfiles } from "../context/ProfileContext";
 import { useScene } from "../context/SceneContext";
 import { isFirebaseConfigured, signInWithGoogle } from "../lib/firebase";
 
 export default function Settings({ user, onUserUpdated }) {
   const { showToast } = useToast();
+  const { profiles, activeProfile } = useProfiles();
+  const [backupScope, setBackupScope] = useState("profile");
+  const [restoreTargetId, setRestoreTargetId] = useState(
+    () => (activeProfile?.id ? String(activeProfile.id) : "")
+  );
   const [providerBusy, setProviderBusy] = useState(false);
   const {
     reduceEffects,
@@ -78,7 +84,7 @@ export default function Settings({ user, onUserUpdated }) {
     }
     setBackupLoading(true);
     try {
-      await api.downloadEncryptedBackup(backupPw);
+      await api.downloadEncryptedBackup(backupPw, backupScope);
       setBackupPw("");
       showToast("Encrypted backup downloaded.");
     } catch (err) {
@@ -106,7 +112,8 @@ export default function Settings({ user, onUserUpdated }) {
       const res = await api.restoreBackup(
         restoreFile,
         restoreBackupPw,
-        restoreAccountPw
+        restoreAccountPw,
+        restoreTargetId || activeProfile?.id || null
       );
       setRestoreFile(null);
       setRestoreBackupPw("");
@@ -402,6 +409,21 @@ export default function Settings({ user, onUserUpdated }) {
             Your portfolio data is encrypted with AES-256-GCM before download.
           </p>
           <form onSubmit={handleEncryptedBackup} className="auth-form">
+            {profiles.length > 1 && (
+              <div className="form-group">
+                <label className="form-label">Backup Scope</label>
+                <select
+                  className="select"
+                  value={backupScope}
+                  onChange={(e) => setBackupScope(e.target.value)}
+                >
+                  <option value="profile">
+                    Active Profile ({activeProfile?.name || "Self"})
+                  </option>
+                  <option value="family">Whole Family (all unlocked profiles)</option>
+                </select>
+              </div>
+            )}
             <div className="form-group">
               <label className="form-label">Backup Encryption Password (min 8 chars)</label>
               <PasswordInput
@@ -424,6 +446,24 @@ export default function Settings({ user, onUserUpdated }) {
             <Upload size={16} className="text-muted" />
           </div>
           <form onSubmit={handleEncryptedRestore} className="auth-form">
+            {profiles.length > 1 && (
+              <div className="form-group">
+                <label className="form-label">Restore Into Profile</label>
+                <select
+                  className="select"
+                  value={restoreTargetId || activeProfile?.id || ""}
+                  onChange={(e) => setRestoreTargetId(e.target.value)}
+                >
+                  {profiles
+                    .filter((p) => !p.is_locked)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.relationship})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
             <div className="form-group">
               <label className="form-label">Backup File (.enc)</label>
               <input

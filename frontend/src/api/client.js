@@ -1,5 +1,19 @@
 const BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api";
 let memoryCsrfToken = "";
+let activeProfileId = localStorage.getItem("investtrack_active_profile_id") || "";
+
+export function setActiveProfileId(id) {
+  activeProfileId = id ? String(id) : "";
+  if (activeProfileId) {
+    localStorage.setItem("investtrack_active_profile_id", activeProfileId);
+  } else {
+    localStorage.removeItem("investtrack_active_profile_id");
+  }
+}
+
+export function getActiveProfileId() {
+  return activeProfileId;
+}
 
 function getCookie(name) {
   const match = document.cookie
@@ -16,6 +30,9 @@ async function request(path, options = {}) {
   const { timeoutMs, ...fetchOptions } = options;
   const method = (fetchOptions.method || "GET").toUpperCase();
   const headers = { ...(fetchOptions.headers || {}) };
+  if (activeProfileId && !path.startsWith("/auth/") && !path.startsWith("/profiles")) {
+    headers["X-Profile-Id"] = activeProfileId;
+  }
   if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
     const csrf = getCsrfToken();
     if (csrf) headers["X-CSRF-Token"] = csrf;
@@ -173,6 +190,41 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  // Family Profiles
+  listProfiles: () => request("/profiles"),
+  createProfile: (payload) =>
+    request("/profiles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  updateProfile: (id, payload) =>
+    request(`/profiles/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  deleteProfile: (id, confirmName) =>
+    request(`/profiles/${id}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm_name: confirmName }),
+    }),
+  unlockProfile: (id, pin) =>
+    request(`/profiles/${id}/unlock`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin }),
+    }),
+  resetProfilePin: (id, payload) =>
+    request(`/profiles/${id}/reset-pin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  lockAllProfiles: () => request("/profiles/lock-all", { method: "POST" }),
+  getFamilyOverview: () => request("/family/overview"),
+
   // Portfolio & Assets
   getPortfolioSummary: (params = {}) => {
     const qs = new URLSearchParams();
@@ -264,10 +316,11 @@ export const api = {
   },
 
   // Smart Import
-  uploadSmartImport: async (files, pdfPassword = "") => {
+  uploadSmartImport: async (files, pdfPassword = "", targetProfileId = null) => {
     const form = new FormData();
     files.forEach((f) => form.append("files", f));
     if (pdfPassword) form.append("pdf_password", pdfPassword);
+    if (targetProfileId) form.append("target_profile_id", String(targetProfileId));
     return request("/smart-import/upload", {
       method: "POST",
       body: form,
@@ -308,9 +361,11 @@ export const api = {
     URL.revokeObjectURL(url);
   },
 
-  downloadTransactionsCsv: async () => {
+  downloadTransactionsCsv: async (profileIdOverride = null) => {
+    const pid = profileIdOverride || activeProfileId;
     const res = await fetch(`${BASE_URL}/data/transactions/csv`, {
       credentials: "include",
+      headers: pid ? { "X-Profile-Id": String(pid) } : {},
     });
     if (!res.ok) throw new Error(`Export failed (${res.status})`);
     const blob = await res.blob();
@@ -322,16 +377,17 @@ export const api = {
     URL.revokeObjectURL(url);
   },
 
-  downloadEncryptedBackup: async (password) => {
+  downloadEncryptedBackup: async (password, scope = "profile") => {
     const csrf = getCsrfToken();
     const res = await fetch(`${BASE_URL}/data/backup`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+        ...(activeProfileId ? { "X-Profile-Id": activeProfileId } : {}),
       },
       credentials: "include",
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, scope }),
     });
     if (!res.ok) {
       let msg = `Backup failed (${res.status})`;
@@ -347,16 +403,17 @@ export const api = {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `investtrack_backup_${new Date().toISOString().slice(0, 10)}.enc`;
+    a.download = `investtrack_backup_${scope}_${new Date().toISOString().slice(0, 10)}.enc`;
     a.click();
     URL.revokeObjectURL(url);
   },
 
-  restoreBackup: (file, backupPassword, accountPassword) => {
+  restoreBackup: (file, backupPassword, accountPassword, targetProfileId = null) => {
     const form = new FormData();
     form.append("file", file);
     form.append("backup_password", backupPassword);
     form.append("account_password", accountPassword);
+    if (targetProfileId) form.append("target_profile_id", String(targetProfileId));
     return request("/data/restore", {
       method: "POST",
       body: form,

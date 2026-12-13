@@ -29,6 +29,7 @@ from sqlalchemy.orm import sessionmaker
 
 from ..calculations import calculate_fd_maturity
 from ..database import SessionLocal
+from ..security import get_active_profile, get_current_user, get_unlocked_profile_ids
 from ..smart_import.extractor import extract_documents, parse_flexible_date
 from ..smart_import.parser import (
     MAX_FILES_PER_BATCH,
@@ -151,7 +152,7 @@ def _process_job_files(
             job_id,
             {"status": "extracting", "file_names_json": json.dumps(updated_files)},
         )
-        existing_invs = store.list_investments()
+        existing_invs = store.list_investments(profile_id=getattr(store.get_import_job(job_id), "profile_id", None))
 
         store.update_import_job(job_id, {"status": "categorising"})
         items_data, summary = extract_documents(parsed_docs, existing_invs)
@@ -221,11 +222,23 @@ async def upload_files_for_smart_import(
     background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
     pdf_password: Optional[str] = Form(default=None),
+    target_profile_id: Optional[int] = Form(default=None),
+    user=Depends(get_current_user),
     store=Depends(get_store),
 ):
     client_ip = request.client.host if request.client else "unknown"
     _check_upload_rate_limit(client_ip)
     _cleanup_old_temp_dirs()
+
+    if target_profile_id is not None:
+        target_prof = store.get_profile(target_profile_id, owner_user_id=user.id)
+        if not target_prof:
+            raise HTTPException(status_code=404, detail="Target profile not found.")
+        if getattr(target_prof, "pin_hash", None) and target_prof.id not in get_unlocked_profile_ids(request, user.id):
+            raise HTTPException(status_code=403, detail="Target profile is locked.")
+        active_pid = target_prof.id
+    else:
+        active_pid = get_active_profile(request, user=user, store=store).id
 
     if not files:
         raise HTTPException(status_code=400, detail="Please upload at least one file.")
@@ -270,6 +283,7 @@ async def upload_files_for_smart_import(
             status="uploading",
             file_names_json=json.dumps(public_files),
             expires_at=expires_at,
+            profile_id=active_pid,
         )
     except HTTPException:
         raise
@@ -329,10 +343,18 @@ def unlock_pdf_job(
 
 
 @router.get("/jobs/{job_id}")
-def get_import_job_status(job_id: str, store=Depends(get_store)):
-    job = store.get_import_job(job_id)
+def get_import_job_status(
+    job_id: str,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
+    job = store.get_import_job(job_id, profile_id=profile.id)
     if not job:
-        raise HTTPException(status_code=404, detail="Import job not found.")
+        job = store.get_import_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Import job not found.")
+        if job.profile_id and not store.get_profile(job.profile_id, owner_user_id=profile.owner_user_id):
+            raise HTTPException(status_code=404, detail="Import job not found.")
     return _serialize_job(job)
 
 
@@ -376,11 +398,17 @@ def _to_date_obj(val: Optional[str]) -> Optional[date]:
 
 @router.post("/jobs/{job_id}/commit")
 def commit_import_job(
-    job_id: str, payload: CommitImportRequest, store=Depends(get_store)
+    job_id: str,
+    payload: CommitImportRequest,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
 ):
     job = store.get_import_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Import job not found.")
+    target_pid = job.profile_id or profile.id
+    if not store.get_profile(target_pid, owner_user_id=profile.owner_user_id):
+        raise HTTPException(status_code=404, detail="Profile not found.")
 
     selected = set(payload.item_ids)
     created_investments = 0
@@ -404,6 +432,7 @@ def commit_import_job(
             "platform": ext.get("platform") or None,
             "notes": ext.get("notes") or None,
             "import_batch_id": job_id,
+            "profile_id": target_pid,
         }
 
         if cat == "stock_etf":
@@ -480,13 +509,13 @@ def commit_import_job(
                 upd = {
                     k: v
                     for k, v in inv_payload.items()
-                    if v is not None and k not in ("import_batch_id", "asset_type")
+                    if v is not None and k not in ("import_batch_id", "asset_type", "profile_id")
                 }
-                target_inv = store.update_investment(it.duplicate_of_id, upd)
+                target_inv = store.update_investment(it.duplicate_of_id, upd, profile_id=target_pid)
                 if target_inv:
                     updated_investments += 1
             else:
-                target_inv = store.get_investment(it.duplicate_of_id)
+                target_inv = store.get_investment(it.duplicate_of_id, profile_id=target_pid)
                 if target_inv:
                     updated_investments += 1
 
@@ -586,14 +615,19 @@ def commit_import_job(
 
 
 @router.post("/batches/{batch_id}/undo")
-def undo_smart_import_batch(batch_id: str, store=Depends(get_store)):
+def undo_smart_import_batch(
+    batch_id: str,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
     job = store.get_import_job(batch_id)
     if job and job.expires_at < _utc_now_naive():
         raise HTTPException(
             status_code=410,
             detail="The 24-hour undo window for this import has expired.",
         )
-    res = store.undo_import_batch(batch_id)
+    target_pid = (job.profile_id if job and job.profile_id else profile.id)
+    res = store.undo_import_batch(batch_id, profile_id=target_pid)
     if job:
         store.update_import_job(batch_id, {"status": "undone"})
     return res

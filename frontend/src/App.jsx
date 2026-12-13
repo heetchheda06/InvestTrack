@@ -6,12 +6,16 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./components/Layout";
 import { ToastProvider } from "./components/ToastContext";
 import WealthLoader from "./components/WealthLoader";
+import ProfilePicker from "./components/ProfilePicker";
+import { ProfileProvider, useProfiles } from "./context/ProfileContext";
 import { SceneProvider, useScene } from "./context/SceneContext";
 import { signOutFirebase } from "./lib/firebase";
 import Dashboard from "./pages/Dashboard";
+import FamilyOverview from "./pages/FamilyOverview";
 import InvestmentDetail from "./pages/InvestmentDetail";
 import Investments from "./pages/Investments";
 import LoginFlow from "./pages/LoginFlow";
+import Profiles from "./pages/Profiles";
 import Settings from "./pages/Settings";
 import SmartImport from "./pages/SmartImport";
 import Transactions from "./pages/Transactions";
@@ -48,6 +52,8 @@ function AnimatedRoutes({ user, onUserUpdated }) {
           <Route path="/investments/:id" element={<InvestmentDetail />} />
           <Route path="/transactions" element={<Transactions />} />
           <Route path="/smart-import" element={<SmartImport />} />
+          <Route path="/profiles" element={<Profiles />} />
+          <Route path="/family" element={<FamilyOverview />} />
           <Route path="/settings" element={<Settings user={user} onUserUpdated={onUserUpdated} />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
@@ -198,19 +204,37 @@ function AppShell() {
             }}
           />
         ) : (
-          <BrowserRouter>
-            <Layout user={authState.user} onLock={handleLock} onLogout={handleLogout}>
-              <AnimatedRoutes
-                user={authState.user}
-                onUserUpdated={(updatedUser) =>
-                  setAuthState((prev) => ({ ...prev, user: updatedUser }))
-                }
-              />
-            </Layout>
-          </BrowserRouter>
+          <ProfileProvider authenticated={authState.authenticated}>
+            <AuthenticatedContent
+              user={authState.user}
+              onLock={handleLock}
+              onLogout={handleLogout}
+              onUserUpdated={(updatedUser) =>
+                setAuthState((prev) => ({ ...prev, user: updatedUser }))
+              }
+            />
+          </ProfileProvider>
         )}
       </div>
     </div>
+  );
+}
+
+function AuthenticatedContent({ user, onLock, onLogout, onUserUpdated }) {
+  const { needsPicker, activeProfile } = useProfiles();
+  if (needsPicker) {
+    return <ProfilePicker />;
+  }
+  return (
+    <BrowserRouter>
+      <Layout user={user} onLock={onLock} onLogout={onLogout}>
+        <AnimatedRoutes
+          key={activeProfile?.id || "default"}
+          user={user}
+          onUserUpdated={onUserUpdated}
+        />
+      </Layout>
+    </BrowserRouter>
   );
 }
 

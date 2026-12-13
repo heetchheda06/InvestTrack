@@ -16,6 +16,7 @@ import {
 import { api } from "../api/client";
 import { AssetTypeBadge } from "../components/AssetBadge";
 import { useToast } from "../components/ToastContext";
+import { useProfiles } from "../context/ProfileContext";
 import { ASSET_TYPES, ASSET_TYPE_MAP, formatINR } from "../utils/format";
 
 const ACCEPTED_EXTS = ".xlsx,.xls,.csv,.pdf,.docx,.doc,.txt,.png,.jpg,.jpeg";
@@ -45,7 +46,11 @@ function ConfidenceBadge({ score }) {
 
 export default function SmartImport() {
   const { showToast } = useToast();
+  const { profiles, activeProfile } = useProfiles();
   const inputRef = useRef(null);
+  const [targetProfileId, setTargetProfileId] = useState(
+    () => (activeProfile?.id ? String(activeProfile.id) : "")
+  );
 
   const [files, setFiles] = useState([]);
   const [dragOver, setDragOver] = useState(false);
@@ -135,7 +140,7 @@ export default function SmartImport() {
     setCommitResult(null);
     setScanning(true);
     try {
-      const res = await api.uploadSmartImport(files);
+      const res = await api.uploadSmartImport(files, "", targetProfileId || activeProfile?.id);
       const initialJob = await api.getSmartImportJob(res.job_id);
       setJob(initialJob);
     } catch (err) {
@@ -319,6 +324,24 @@ export default function SmartImport() {
       {/* Upload Card */}
       {(!job || job.status !== "ready") && !commitResult && (
         <div className="card" style={{ marginBottom: "1.5rem" }}>
+          {profiles.length > 0 && (
+            <div className="form-group" style={{ marginBottom: "1rem", maxWidth: 320 }}>
+              <label className="form-label">Import into profile</label>
+              <select
+                className="select"
+                value={targetProfileId || activeProfile?.id || ""}
+                onChange={(e) => setTargetProfileId(e.target.value)}
+              >
+                {profiles
+                  .filter((p) => !p.is_locked)
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.relationship})
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
           <div
             onDragOver={(e) => {
               e.preventDefault();

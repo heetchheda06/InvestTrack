@@ -28,6 +28,7 @@ _ph = PasswordHasher()
 
 SESSION_COOKIE_NAME = "investtrack_session"
 CSRF_COOKIE_NAME = "investtrack_csrf"
+PROFILE_UNLOCK_COOKIE_NAME = "investtrack_profile_unlocks"
 COOKIE_SECURE = os.getenv("INVESTTRACK_COOKIE_SECURE", "false").lower() == "true"
 COOKIE_SAMESITE = "none" if COOKIE_SECURE else "lax"
 SESSION_MINUTES = 30
@@ -222,11 +223,70 @@ def verify_csrf(request: Request) -> None:
 
 
 def require_authenticated_session(
-    request: Request, user: User = Depends(get_current_user)
-) -> User:
+    request: Request, user=Depends(get_current_user)
+):
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
         verify_csrf(request)
     return user
+
+
+def create_profile_unlocks_token(user_id: int, unlocked_ids: set[int]) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(user_id),
+        "step": "profile_unlocks",
+        "unlocked": sorted(unlocked_ids),
+        "iat": now,
+        "exp": now + timedelta(minutes=SESSION_MINUTES),
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def get_unlocked_profile_ids(request: Request, user_id: int) -> set[int]:
+    token = request.cookies.get(PROFILE_UNLOCK_COOKIE_NAME)
+    if not token:
+        return set()
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        if payload.get("step") != "profile_unlocks" or str(payload.get("sub")) != str(user_id):
+            return set()
+        return {int(x) for x in payload.get("unlocked", [])}
+    except Exception:
+        return set()
+
+
+def get_active_profile(
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    raw_pid = request.headers.get("X-Profile-Id") or request.query_params.get("profile_id")
+    if raw_pid:
+        try:
+            pid = int(raw_pid)
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid X-Profile-Id header.",
+            )
+        profile = store.get_profile(pid, owner_user_id=user.id)
+        if not profile:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Profile not found.",
+            )
+    else:
+        profile = store.ensure_default_profile(user.id, getattr(user, "name", "Self"))
+
+    if getattr(profile, "pin_hash", None):
+        unlocked = get_unlocked_profile_ids(request, user.id)
+        if profile.id not in unlocked:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Profile is locked. Enter PIN to unlock.",
+                headers={"X-Profile-Locked": "true"},
+            )
+    return profile
 
 
 def send_otp_email(to_email: str, otp: str, purpose: str) -> None:

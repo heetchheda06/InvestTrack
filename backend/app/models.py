@@ -34,6 +34,54 @@ TRANSACTION_TYPES = OUTFLOW_TYPES + INFLOW_TYPES
 
 PREMIUM_FREQUENCIES = ("monthly", "quarterly", "half-yearly", "yearly", "single")
 
+PROFILE_RELATIONSHIPS = (
+    "Self",
+    "Spouse",
+    "Father",
+    "Mother",
+    "Son",
+    "Daughter",
+    "Brother",
+    "Sister",
+    "Other",
+)
+MAX_FAMILY_PROFILES = 5
+
+
+class Profile(Base):
+    __tablename__ = "profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    owner_user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    relationship: Mapped[str] = mapped_column(String(40), nullable=False, default="Self")
+    avatar: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    dob: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    pin_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    target_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+
 
 class Investment(Base):
     __tablename__ = "investments"
@@ -73,6 +121,9 @@ class Investment(Base):
     maturity_amount_is_manual: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     tds_note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    profile_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("profiles.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     import_batch_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -103,6 +154,9 @@ class Transaction(Base):
     price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     amount: Mapped[float] = mapped_column(Float, nullable=False)
     fees: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    profile_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("profiles.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     import_batch_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -118,6 +172,9 @@ class AlertState(Base):
     __tablename__ = "alert_states"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    profile_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("profiles.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     investment_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("investments.id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -202,6 +259,9 @@ class ImportJob(Base):
     __tablename__ = "import_jobs"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
+    profile_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("profiles.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="uploading")
     file_names_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     summary_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -228,6 +288,9 @@ class ImportItem(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     job_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("import_jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    profile_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("profiles.id", ondelete="CASCADE"), nullable=True, index=True
     )
     category: Mapped[str] = mapped_column(String(30), nullable=False)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)

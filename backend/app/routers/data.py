@@ -4,7 +4,7 @@ import json
 from datetime import date, datetime, timezone
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
@@ -13,7 +13,9 @@ from ..schemas import InvestmentCreate, TransactionCreate
 from ..security import (
     decrypt_backup_bytes,
     encrypt_backup_bytes,
+    get_active_profile,
     get_current_user,
+    get_unlocked_profile_ids,
     verify_secret,
 )
 from ..store import get_store
@@ -75,8 +77,10 @@ def _parse_optional_float(val: Optional[str], field_name: str, row_num: int) -> 
 
 
 @router.get("/transactions/csv")
-def export_transactions_csv(store=Depends(get_store)):
-    txs = store.export_all_transactions_asc()
+def export_transactions_csv(
+    profile=Depends(get_active_profile), store=Depends(get_store)
+):
+    txs = store.export_all_transactions_asc(profile_id=profile.id)
 
     output = io.StringIO()
     writer = csv.writer(output)
@@ -118,7 +122,9 @@ def export_transactions_csv(store=Depends(get_store)):
 
 @router.post("/transactions/csv")
 async def import_transactions_csv(
-    file: UploadFile = File(...), store=Depends(get_store)
+    file: UploadFile = File(...),
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
 ):
     raw_bytes = await file.read()
     try:
@@ -145,7 +151,7 @@ async def import_transactions_csv(
             detail=f"CSV is missing required columns: {', '.join(sorted(missing))}",
         )
 
-    existing_investments = store.list_investments()
+    existing_investments = store.list_investments(profile_id=profile.id)
     inv_lookup: dict[tuple[str, str], Any] = {
         (inv.name.strip().lower(), inv.asset_type): inv for inv in existing_investments
     }
@@ -253,6 +259,7 @@ async def import_transactions_csv(
                 "name": item["name"],
                 "asset_type": item["asset_type"],
                 "current_price": item["price"] if item["price"] is not None else None,
+                "profile_id": profile.id,
             }
             if item["sip_status"]:
                 inv_payload["sip_status"] = item["sip_status"]
@@ -296,11 +303,26 @@ async def import_transactions_csv(
 
 class BackupRequest(BaseModel):
     password: str = Field(..., min_length=8, max_length=200)
+    scope: str = Field(default="profile")
 
 
 @router.post("/backup")
-def export_backup(payload_req: BackupRequest, store=Depends(get_store)):
-    investments = store.export_all_for_backup()
+def export_backup(
+    payload_req: BackupRequest,
+    request: Request,
+    profile=Depends(get_active_profile),
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    if payload_req.scope == "family":
+        unlocked = get_unlocked_profile_ids(request, user.id)
+        investments = []
+        for p in store.list_profiles(user.id):
+            if getattr(p, "pin_hash", None) and p.id not in unlocked:
+                continue
+            investments.extend(store.export_all_for_backup(profile_id=p.id))
+    else:
+        investments = store.export_all_for_backup(profile_id=profile.id)
     payload: dict[str, Any] = {
         "app": "InvestTrack",
         "version": 1,
@@ -371,17 +393,32 @@ def export_backup(payload_req: BackupRequest, store=Depends(get_store)):
 
 @router.post("/restore")
 async def restore_backup(
+    request: Request,
     file: UploadFile = File(...),
     backup_password: str = Form(...),
     account_password: str = Form(...),
+    target_profile_id: Optional[int] = Form(default=None),
     user=Depends(get_current_user),
     store=Depends(get_store),
 ):
-    if not verify_secret(account_password, user.password_hash):
+    if not user.password_hash or not verify_secret(account_password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account password is incorrect.",
         )
+
+    if target_profile_id is not None:
+        target_prof = store.get_profile(target_profile_id, owner_user_id=user.id)
+        if not target_prof:
+            raise HTTPException(status_code=404, detail="Target profile not found.")
+        if getattr(target_prof, "pin_hash", None) and target_prof.id not in get_unlocked_profile_ids(request, user.id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Target profile is locked. Unlock it first.",
+            )
+        restore_pid = target_prof.id
+    else:
+        restore_pid = get_active_profile(request, user=user, store=store).id
 
     raw = await file.read()
     try:
@@ -421,5 +458,5 @@ async def restore_backup(
             detail=f"Backup validation failed: {exc}",
         )
 
-    inv_count, tx_count = store.restore_all(validated_entries)
+    inv_count, tx_count = store.restore_all(validated_entries, profile_id=restore_pid)
     return {"restored_investments": inv_count, "restored_transactions": tx_count}

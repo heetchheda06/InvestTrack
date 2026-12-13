@@ -12,7 +12,17 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import event, text
 
 from .database import Base, SessionLocal, engine
-from .routers import alerts, auth, data, investments, portfolio, smart_import, transactions
+from .routers import (
+    alerts,
+    auth,
+    data,
+    family,
+    investments,
+    portfolio,
+    profiles,
+    smart_import,
+    transactions,
+)
 from .security import require_authenticated_session
 from .store import MongoStore, SQLStore
 
@@ -73,6 +83,13 @@ def _ensure_sqlite_columns():
         }
         if tx_cols and "import_batch_id" not in tx_cols:
             conn.execute(text("ALTER TABLE transactions ADD COLUMN import_batch_id VARCHAR(64)"))
+        for tbl in ("investments", "transactions", "alert_states", "import_jobs", "import_items"):
+            t_cols = {
+                row[1]
+                for row in conn.execute(text(f"PRAGMA table_info({tbl})")).fetchall()
+            }
+            if t_cols and "profile_id" not in t_cols:
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN profile_id INTEGER"))
         user_cols = {
             row[1]
             for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()
@@ -97,11 +114,15 @@ async def lifespan(_app: FastAPI):
         _ensure_sqlite_columns()
         db = SessionLocal()
         try:
-            SQLStore(db).migrate_removed_asset_types()
+            st = SQLStore(db)
+            st.migrate_removed_asset_types()
+            st.migrate_family_profiles()
         finally:
             db.close()
     else:
-        MongoStore().migrate_removed_asset_types()
+        mst = MongoStore()
+        mst.migrate_removed_asset_types()
+        mst.migrate_family_profiles()
     yield
 
 
@@ -162,6 +183,8 @@ def health_check():
 protected = [Depends(require_authenticated_session)]
 
 app.include_router(auth.router)
+app.include_router(profiles.router, dependencies=protected)
+app.include_router(family.router, dependencies=protected)
 app.include_router(investments.router, dependencies=protected)
 app.include_router(transactions.router, dependencies=protected)
 app.include_router(portfolio.router, dependencies=protected)

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from ..alerts import ALERT_TYPE_LABELS, compute_alerts
+from ..security import get_active_profile
 from ..store import get_store
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
@@ -14,9 +15,9 @@ class SnoozeRequest(BaseModel):
 
 
 @router.get("")
-def list_alerts(store=Depends(get_store)):
-    investments = store.list_investments()
-    states = store.list_alert_states()
+def list_alerts(profile=Depends(get_active_profile), store=Depends(get_store)):
+    investments = store.list_investments(profile_id=profile.id)
+    states = store.list_alert_states(profile_id=profile.id)
     alerts = compute_alerts(investments, states)
     return {
         "count": len(alerts),
@@ -24,13 +25,13 @@ def list_alerts(store=Depends(get_store)):
     }
 
 
-def _validate_alert_target(investment_id: int, alert_type: str, store):
+def _validate_alert_target(investment_id: int, alert_type: str, store, profile_id: int):
     if alert_type not in ALERT_TYPE_LABELS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid alert_type '{alert_type}'.",
         )
-    inv = store.get_investment(investment_id)
+    inv = store.get_investment(investment_id, profile_id=profile_id)
     if not inv:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -40,11 +41,16 @@ def _validate_alert_target(investment_id: int, alert_type: str, store):
 
 @router.post("/{investment_id}/{alert_type}/dismiss")
 def dismiss_alert(
-    investment_id: int, alert_type: str, store=Depends(get_store)
+    investment_id: int,
+    alert_type: str,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
 ):
-    _validate_alert_target(investment_id, alert_type, store)
+    _validate_alert_target(investment_id, alert_type, store, profile.id)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    store.upsert_alert_state(investment_id, alert_type, dismissed_at=now, snoozed_until=None)
+    store.upsert_alert_state(
+        investment_id, alert_type, dismissed_at=now, snoozed_until=None, profile_id=profile.id
+    )
     return {"status": "dismissed", "investment_id": investment_id, "alert_type": alert_type}
 
 
@@ -53,12 +59,17 @@ def snooze_alert(
     investment_id: int,
     alert_type: str,
     payload: SnoozeRequest = SnoozeRequest(),
+    profile=Depends(get_active_profile),
     store=Depends(get_store),
 ):
-    _validate_alert_target(investment_id, alert_type, store)
+    _validate_alert_target(investment_id, alert_type, store, profile.id)
     snooze_until = date.today() + timedelta(days=payload.days)
     store.upsert_alert_state(
-        investment_id, alert_type, dismissed_at=None, snoozed_until=snooze_until
+        investment_id,
+        alert_type,
+        dismissed_at=None,
+        snoozed_until=snooze_until,
+        profile_id=profile.id,
     )
     return {
         "status": "snoozed",

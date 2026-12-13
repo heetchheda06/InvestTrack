@@ -11,6 +11,7 @@ from ..schemas import (
     TransactionType,
     TransactionUpdate,
 )
+from ..security import get_active_profile
 from ..store import get_store
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
@@ -41,6 +42,7 @@ def list_transactions(
     investment_id: Optional[int] = None,
     asset_type: Optional[AssetType] = None,
     search: Optional[str] = None,
+    profile=Depends(get_active_profile),
     store=Depends(get_store),
 ):
     if start_date and end_date and end_date < start_date:
@@ -56,13 +58,18 @@ def list_transactions(
         investment_id=investment_id,
         asset_type=asset_type,
         search=search,
+        profile_id=profile.id,
     )
     return [_serialize_transaction(tx) for tx in txs]
 
 
 @router.post("", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
-def create_transaction(payload: TransactionCreate, store=Depends(get_store)):
-    inv = store.get_investment(payload.investment_id)
+def create_transaction(
+    payload: TransactionCreate,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
+    inv = store.get_investment(payload.investment_id, profile_id=profile.id)
     if not inv:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -87,6 +94,7 @@ def create_transaction(payload: TransactionCreate, store=Depends(get_store)):
             "amount": payload.amount,
             "fees": payload.fees,
             "notes": payload.notes,
+            "profile_id": profile.id,
         }
     )
     return _serialize_transaction(tx)
@@ -94,15 +102,18 @@ def create_transaction(payload: TransactionCreate, store=Depends(get_store)):
 
 @router.put("/{transaction_id}", response_model=TransactionResponse)
 def update_transaction(
-    transaction_id: int, payload: TransactionUpdate, store=Depends(get_store)
+    transaction_id: int,
+    payload: TransactionUpdate,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
 ):
-    tx = store.get_transaction(transaction_id)
+    tx = store.get_transaction(transaction_id, profile_id=profile.id)
     if not tx:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found.")
 
     updates = payload.model_dump(exclude_unset=True)
     if "investment_id" in updates:
-        inv = store.get_investment(updates["investment_id"])
+        inv = store.get_investment(updates["investment_id"], profile_id=profile.id)
         if not inv:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -125,7 +136,7 @@ def update_transaction(
 
     eff_inv_id = updates.get("investment_id", tx.investment_id)
     eff_type = updates.get("type", tx.type)
-    inv = store.get_investment(eff_inv_id)
+    inv = store.get_investment(eff_inv_id, profile_id=profile.id)
     if inv and inv.asset_type in UNIT_BASED_ASSET_TYPES and eff_type == "sell" and new_qty is not None:
         other_txs = [t for t in inv.transactions if t.id != transaction_id]
         metrics = calculate_investment_metrics(inv, other_txs)
@@ -135,12 +146,16 @@ def update_transaction(
                 detail=f"Cannot sell {new_qty:g} units; only {metrics.units_held:g} units held.",
             )
 
-    updated = store.update_transaction(transaction_id, updates)
+    updated = store.update_transaction(transaction_id, updates, profile_id=profile.id)
     return _serialize_transaction(updated)
 
 
 @router.delete("/{transaction_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_transaction(transaction_id: int, store=Depends(get_store)):
-    if not store.delete_transaction(transaction_id):
+def delete_transaction(
+    transaction_id: int,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
+    if not store.delete_transaction(transaction_id, profile_id=profile.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found.")
     return None
