@@ -200,3 +200,32 @@ When `SMTP_HOST` is not set, 6-digit OTP codes are printed to the backend server
 - **Goal Tracking:** Link investments to financial goals (e.g., Retirement, Home Down Payment, Emergency Fund) with target amounts and progress bars.
 - **Tax & Capital Gains Report:** Automated STCG/LTCG calculation for Indian equity and debt instruments by financial year (FY).
 - **PDF Export:** Generate clean monthly or annual portfolio statement PDFs for personal records or CA review.
+
+---
+
+## Testing & Verification
+
+### Automated Test Commands
+```bash
+# 1. Build frontend production bundle
+cd frontend
+npm install
+npm run build
+
+# 2. Run all backend + Playwright E2E tests (isolated temporary SQLite DBs)
+cd ../backend
+.\.venv\Scripts\python.exe -m pytest tests/ -v
+```
+
+### 5-Minute Manual Smoke-Test Checklist
+1. **Startup & Loading:** Open the app; confirm the animated wealth loader centres cleanly and transitions to Sign Up / Sign In.
+2. **3-Step Auth:** Complete Step 1 (Create account or Sign In / Continue with Google), save recovery codes, Step 2 (4–6 digit PIN), and Step 3 (password confirm).
+3. **Dashboard:** Confirm KPI cards (Invested, Current Value, P&L, XIRR), Active SIP card, Alerts panel, and 3D hero/charts load with no console errors.
+4. **Investments — Stocks & ETFs:** Add a stock (Quantity, Avg Buy Price, Current Price); verify live preview matches saved values and creates an opening Buy transaction.
+5. **Investments — Mutual Funds:** Add a Mutual Fund with Active SIP; verify gain/loss math, SIP badge, and Pause/Resume SIP action.
+6. **Investments — Fixed Deposits:** Add an FD (e.g. ₹2,00,000 @ 7% for 1 year, quarterly); verify auto-calculated Maturity Amount + amber double-check disclaimer.
+7. **Tabs & Filters:** Switch across the 5 asset tabs (`All`, `Stocks & ETFs`, `Mutual Funds`, `Fixed Deposits`, `LIC / Insurance`, `Other`) and verify Gold/Crypto are absent.
+8. **Transactions:** Filter by type/investment, edit or add a transaction, and test CSV Export.
+9. **Family Profiles:** Add a member under **Family → Manage Profiles**, switch profiles in the navbar, reload the page (stays on active profile), and check **Family Overview** totals.
+10. **Smart Import:** Upload a sample CSV/Excel/PDF/image, review extracted items in category tabs, and commit or undo.
+11. **Backup & Settings:** Export an encrypted backup, toggle **Reduce effects** and **Light/Dark** theme, then test **Lock app** and **Log out**.

@@ -2,7 +2,7 @@ import io
 import os
 from pathlib import Path
 
-import fitz
+import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
@@ -144,11 +144,11 @@ def test_prompt_injection_sample_does_not_alter_behaviour():
 
 def test_password_protected_pdf_and_magic_validation():
     # Create an encrypted PDF in memory
-    src = fitz.open()
+    src = pymupdf.open()
     page = src.new_page()
     page.insert_text((50, 72), "Bank: ICICI Bank\nName: ICICI Protected FD\nPrincipal: 150000\nRate: 7.0%")
     pdf_bytes = src.tobytes(
-        encryption=fitz.PDF_ENCRYPT_AES_256,
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
         owner_pw="ownerpass",
         user_pw="secret123",
     )

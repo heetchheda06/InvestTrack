@@ -276,11 +276,11 @@ def _parse_excel(filename: str, data: bytes, ext: str) -> ParsedDocument:
 def _parse_pdf(
     filename: str, data: bytes, password: Optional[str] = None
 ) -> ParsedDocument:
-    import fitz  # PyMuPDF
     import pdfplumber
+    import pymupdf
 
     try:
-        doc = fitz.open(stream=data, filetype="pdf")
+        doc = pymupdf.open(stream=data, filetype="pdf")
     except Exception as exc:
         raise UnreadableFileError(f"Could not open PDF '{filename}': {exc}")
 

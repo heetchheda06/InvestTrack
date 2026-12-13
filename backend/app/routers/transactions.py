@@ -80,7 +80,7 @@ def create_transaction(
         metrics = calculate_investment_metrics(inv, inv.transactions)
         if payload.quantity > metrics.units_held + 1e-9:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Cannot sell {payload.quantity:g} units; only {metrics.units_held:g} units held.",
             )
 
@@ -130,7 +130,7 @@ def update_transaction(
 
     if new_amount is None or new_amount <= 0:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Transaction amount must be greater than 0.",
         )
 
@@ -142,7 +142,7 @@ def update_transaction(
         metrics = calculate_investment_metrics(inv, other_txs)
         if new_qty > metrics.units_held + 1e-9:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Cannot sell {new_qty:g} units; only {metrics.units_held:g} units held.",
             )
 

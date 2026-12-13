@@ -24,12 +24,15 @@ export function ProfileProvider({ authenticated, children }) {
   const [activeId, setActiveId] = useState(() => getActiveProfileId());
   const [loading, setLoading] = useState(false);
   const [needsPicker, setNeedsPicker] = useState(false);
-  const [pickerShownForSession, setPickerShownForSession] = useState(false);
+  const [pickerShownForSession, setPickerShownForSession] = useState(
+    () => sessionStorage.getItem("investtrack_picker_done") === "1"
+  );
 
   const refreshProfiles = useCallback(async () => {
     if (!authenticated) {
       setProfiles([]);
       setPickerShownForSession(false);
+      sessionStorage.removeItem("investtrack_picker_done");
       setNeedsPicker(false);
       return [];
     }
@@ -53,9 +56,12 @@ export function ProfileProvider({ authenticated, children }) {
 
       if (!pickerShownForSession) {
         setPickerShownForSession(true);
+        sessionStorage.setItem("investtrack_picker_done", "1");
         if (list.length > 1 || chosen?.is_locked) {
           setNeedsPicker(true);
         }
+      } else if (chosen?.is_locked) {
+        setNeedsPicker(true);
       }
       return list;
     } catch {

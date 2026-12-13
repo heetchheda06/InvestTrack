@@ -71,7 +71,7 @@ def _parse_optional_float(val: Optional[str], field_name: str, row_num: int) -> 
         return float(val.strip())
     except ValueError:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Row {row_num}: invalid number for '{field_name}': '{val}'.",
         )
 
@@ -169,24 +169,24 @@ async def import_transactions_csv(
 
         if not name:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Row {row_num}: 'name' is required.",
             )
         if asset_type not in ASSET_TYPES:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Row {row_num}: invalid asset_type '{asset_type}'. Allowed: {', '.join(ASSET_TYPES)}",
             )
         if tx_type not in TRANSACTION_TYPES:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Row {row_num}: invalid type '{tx_type}'. Allowed: {', '.join(TRANSACTION_TYPES)}",
             )
         try:
             tx_date = date.fromisoformat(tx_date_str)
         except ValueError:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Row {row_num}: invalid date '{tx_date_str}'. Expected YYYY-MM-DD.",
             )
 
@@ -207,23 +207,23 @@ async def import_transactions_csv(
             amount = round(quantity * price, 2)
         elif amount is None or amount <= 0:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Row {row_num}: 'amount' > 0 is required when quantity and price are not both provided.",
             )
 
         if quantity is not None and quantity <= 0:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Row {row_num}: 'quantity' must be greater than 0.",
             )
         if price is not None and price < 0:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Row {row_num}: 'price' cannot be negative.",
             )
         if fees < 0:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Row {row_num}: 'fees' cannot be negative.",
             )
 
@@ -454,7 +454,7 @@ async def restore_backup(
             validated_entries.append((inv_schema.model_dump(), tx_dicts))
     except (ValidationError, TypeError) as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Backup validation failed: {exc}",
         )
 

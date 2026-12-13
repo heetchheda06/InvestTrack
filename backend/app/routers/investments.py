@@ -175,7 +175,7 @@ def update_investment(
     new_maturity = updates.get("maturity_date", inv.maturity_date)
     if new_start and new_maturity and new_maturity < new_start:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Maturity date cannot be earlier than start date.",
         )
 
@@ -209,7 +209,7 @@ def update_sip_status(
             updates["sip_amount"] = payload.sip_amount
         elif not getattr(inv, "sip_amount", None) or inv.sip_amount <= 0:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="SIP amount > 0 is required to resume an active SIP.",
             )
     updated = store.update_investment(investment_id, updates, profile_id=profile.id)

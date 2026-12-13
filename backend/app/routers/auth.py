@@ -489,7 +489,7 @@ def login_step2_set_pin(payload: Step2SetPinRequest, store=Depends(get_store)):
         )
     if payload.pin != payload.confirm_pin:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="PINs do not match.",
         )
 
@@ -785,7 +785,7 @@ def reset_with_google(
     if payload.action == "reset_pin":
         if not payload.new_pin:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="New PIN is required.",
             )
         store.update_user_fields(user.id, {"pin_hash": hash_secret(payload.new_pin)})
@@ -794,7 +794,7 @@ def reset_with_google(
 
     if not payload.new_password:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="New password is required.",
         )
     store.update_user_fields(
