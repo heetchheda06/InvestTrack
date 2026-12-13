@@ -6,12 +6,21 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 AssetType = Literal[
     "stock_etf",
     "mutual_fund",
-    "crypto",
-    "gold",
     "fd",
     "lic",
     "other",
 ]
+
+SipStatus = Literal["active", "stopped", "none"]
+CompoundingFrequency = Literal[
+    "quarterly",
+    "monthly",
+    "half_yearly",
+    "yearly",
+    "simple",
+    "payout_at_maturity",
+]
+TenureUnit = Literal["years", "months", "days"]
 
 TransactionType = Literal[
     "buy",
@@ -50,6 +59,26 @@ class InvestmentBase(BaseModel):
     sum_assured: Optional[float] = Field(default=None, ge=0)
     premium_amount: Optional[float] = Field(default=None, ge=0)
     premium_frequency: Optional[PremiumFrequency] = None
+    # Mutual Fund fields
+    folio_number: Optional[str] = Field(default=None, max_length=80)
+    invested_amount: Optional[float] = Field(default=None, ge=0)
+    sip_status: Optional[SipStatus] = None
+    sip_amount: Optional[float] = Field(default=None, ge=0)
+    sip_frequency: Optional[PremiumFrequency] = None
+    sip_day: Optional[int] = Field(default=None, ge=1, le=31)
+    sip_start_date: Optional[date] = None
+    sip_end_date: Optional[date] = None
+    sip_stop_date: Optional[date] = None
+    units_held_manual: Optional[float] = Field(default=None, ge=0)
+    # Fixed Deposit fields
+    fd_number: Optional[str] = Field(default=None, max_length=80)
+    principal_amount: Optional[float] = Field(default=None, ge=0)
+    tenure_value: Optional[int] = Field(default=None, ge=1)
+    tenure_unit: Optional[TenureUnit] = None
+    compounding_frequency: Optional[CompoundingFrequency] = None
+    maturity_amount: Optional[float] = Field(default=None, ge=0)
+    maturity_amount_is_manual: bool = False
+    tds_note: Optional[str] = Field(default=None, max_length=500)
     status: InvestmentStatus = "active"
     notes: Optional[str] = Field(default=None, max_length=2000)
 
@@ -60,6 +89,11 @@ class InvestmentBase(BaseModel):
             raise ValueError("Investment name cannot be blank.")
         if self.start_date and self.maturity_date and self.maturity_date < self.start_date:
             raise ValueError("Maturity date cannot be earlier than start date.")
+        if self.sip_start_date and self.sip_end_date and self.sip_end_date < self.sip_start_date:
+            raise ValueError("SIP end date cannot be earlier than SIP start date.")
+        if self.asset_type == "mutual_fund" and self.sip_status == "active":
+            if self.sip_amount is None or self.sip_amount <= 0:
+                raise ValueError("SIP amount > 0 is required when SIP status is active.")
         return self
 
 
@@ -81,6 +115,26 @@ class InvestmentUpdate(BaseModel):
     sum_assured: Optional[float] = Field(default=None, ge=0)
     premium_amount: Optional[float] = Field(default=None, ge=0)
     premium_frequency: Optional[PremiumFrequency] = None
+    # Mutual Fund fields
+    folio_number: Optional[str] = Field(default=None, max_length=80)
+    invested_amount: Optional[float] = Field(default=None, ge=0)
+    sip_status: Optional[SipStatus] = None
+    sip_amount: Optional[float] = Field(default=None, ge=0)
+    sip_frequency: Optional[PremiumFrequency] = None
+    sip_day: Optional[int] = Field(default=None, ge=1, le=31)
+    sip_start_date: Optional[date] = None
+    sip_end_date: Optional[date] = None
+    sip_stop_date: Optional[date] = None
+    units_held_manual: Optional[float] = Field(default=None, ge=0)
+    # Fixed Deposit fields
+    fd_number: Optional[str] = Field(default=None, max_length=80)
+    principal_amount: Optional[float] = Field(default=None, ge=0)
+    tenure_value: Optional[int] = Field(default=None, ge=1)
+    tenure_unit: Optional[TenureUnit] = None
+    compounding_frequency: Optional[CompoundingFrequency] = None
+    maturity_amount: Optional[float] = Field(default=None, ge=0)
+    maturity_amount_is_manual: Optional[bool] = None
+    tds_note: Optional[str] = Field(default=None, max_length=500)
     status: Optional[InvestmentStatus] = None
     notes: Optional[str] = Field(default=None, max_length=2000)
 
@@ -92,7 +146,15 @@ class InvestmentUpdate(BaseModel):
                 raise ValueError("Investment name cannot be blank.")
         if self.start_date and self.maturity_date and self.maturity_date < self.start_date:
             raise ValueError("Maturity date cannot be earlier than start date.")
+        if self.sip_start_date and self.sip_end_date and self.sip_end_date < self.sip_start_date:
+            raise ValueError("SIP end date cannot be earlier than SIP start date.")
         return self
+
+
+class SipStatusUpdate(BaseModel):
+    sip_status: SipStatus
+    change_date: Optional[date] = None
+    sip_amount: Optional[float] = Field(default=None, ge=0)
 
 
 class QuickValueUpdate(BaseModel):
@@ -118,7 +180,12 @@ class InvestmentMetricsSchema(BaseModel):
     total_pnl: float
     return_pct: float
     xirr: Optional[float] = None
+    xirr_is_approximate: bool = False
     next_premium_due: Optional[date] = None
+    next_sip_date: Optional[date] = None
+    fd_maturity_amount: Optional[float] = None
+    fd_interest_earned: Optional[float] = None
+    fd_effective_yield: Optional[float] = None
 
 
 class InvestmentResponse(InvestmentBase):

@@ -3,6 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from ..calculations import UNIT_BASED_ASSET_TYPES, calculate_investment_metrics
 from ..schemas import (
     AssetType,
     TransactionCreate,
@@ -68,6 +69,14 @@ def create_transaction(payload: TransactionCreate, store=Depends(get_store)):
             detail=f"Investment {payload.investment_id} not found.",
         )
 
+    if inv.asset_type in UNIT_BASED_ASSET_TYPES and payload.type == "sell" and payload.quantity is not None:
+        metrics = calculate_investment_metrics(inv, inv.transactions)
+        if payload.quantity > metrics.units_held + 1e-9:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Cannot sell {payload.quantity:g} units; only {metrics.units_held:g} units held.",
+            )
+
     tx = store.create_transaction(
         {
             "investment_id": payload.investment_id,
@@ -113,6 +122,18 @@ def update_transaction(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Transaction amount must be greater than 0.",
         )
+
+    eff_inv_id = updates.get("investment_id", tx.investment_id)
+    eff_type = updates.get("type", tx.type)
+    inv = store.get_investment(eff_inv_id)
+    if inv and inv.asset_type in UNIT_BASED_ASSET_TYPES and eff_type == "sell" and new_qty is not None:
+        other_txs = [t for t in inv.transactions if t.id != transaction_id]
+        metrics = calculate_investment_metrics(inv, other_txs)
+        if new_qty > metrics.units_held + 1e-9:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Cannot sell {new_qty:g} units; only {metrics.units_held:g} units held.",
+            )
 
     updated = store.update_transaction(transaction_id, updates)
     return _serialize_transaction(updated)

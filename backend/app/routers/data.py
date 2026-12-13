@@ -30,7 +30,36 @@ CSV_COLUMNS = [
     "amount",
     "fees",
     "notes",
+    "sip_status",
+    "sip_amount",
+    "principal",
+    "rate",
+    "tenure",
+    "compounding",
+    "maturity_amount",
 ]
+
+
+def _parse_tenure(val: Optional[str]) -> tuple[Optional[int], Optional[str]]:
+    if not val or not val.strip():
+        return None, None
+    parts = val.strip().lower().split()
+    try:
+        num = int(float(parts[0]))
+    except ValueError:
+        return None, None
+    if num <= 0:
+        return None, None
+    unit = "years"
+    if len(parts) > 1:
+        u = parts[1]
+        if u.startswith("m"):
+            unit = "months"
+        elif u.startswith("d"):
+            unit = "days"
+        else:
+            unit = "years"
+    return num, unit
 
 
 def _parse_optional_float(val: Optional[str], field_name: str, row_num: int) -> Optional[float]:
@@ -53,10 +82,14 @@ def export_transactions_csv(store=Depends(get_store)):
     writer = csv.writer(output)
     writer.writerow(CSV_COLUMNS)
     for tx in txs:
+        inv = tx.investment
+        tenure_str = ""
+        if inv and getattr(inv, "tenure_value", None):
+            tenure_str = f"{inv.tenure_value} {getattr(inv, 'tenure_unit', None) or 'years'}"
         writer.writerow(
             [
-                tx.investment.name if tx.investment else "",
-                tx.investment.asset_type if tx.investment else "",
+                inv.name if inv else "",
+                inv.asset_type if inv else "",
                 tx.date.isoformat(),
                 tx.type,
                 "" if tx.quantity is None else tx.quantity,
@@ -64,6 +97,13 @@ def export_transactions_csv(store=Depends(get_store)):
                 tx.amount,
                 tx.fees,
                 tx.notes or "",
+                (getattr(inv, "sip_status", None) or "") if inv else "",
+                "" if (not inv or getattr(inv, "sip_amount", None) is None) else inv.sip_amount,
+                "" if (not inv or getattr(inv, "principal_amount", None) is None) else inv.principal_amount,
+                "" if (not inv or getattr(inv, "interest_rate", None) is None) else inv.interest_rate,
+                tenure_str,
+                (getattr(inv, "compounding_frequency", None) or "") if inv else "",
+                "" if (not inv or getattr(inv, "maturity_amount", None) is None) else inv.maturity_amount,
             ]
         )
 
@@ -149,6 +189,13 @@ async def import_transactions_csv(
         amount = _parse_optional_float(row.get("amount"), "amount", row_num)
         fees = _parse_optional_float(row.get("fees"), "fees", row_num) or 0.0
         notes = row.get("notes") or None
+        sip_status = (row.get("sip_status") or "").lower() or None
+        sip_amount = _parse_optional_float(row.get("sip_amount"), "sip_amount", row_num)
+        principal = _parse_optional_float(row.get("principal"), "principal", row_num)
+        rate = _parse_optional_float(row.get("rate"), "rate", row_num)
+        tenure_val, tenure_unit = _parse_tenure(row.get("tenure"))
+        compounding = (row.get("compounding") or "").lower() or None
+        maturity_amount = _parse_optional_float(row.get("maturity_amount"), "maturity_amount", row_num)
 
         if quantity is not None and price is not None:
             amount = round(quantity * price, 2)
@@ -185,6 +232,14 @@ async def import_transactions_csv(
                 "amount": amount,
                 "fees": fees,
                 "notes": notes,
+                "sip_status": sip_status if sip_status in ("active", "stopped", "none") else None,
+                "sip_amount": sip_amount,
+                "principal": principal,
+                "rate": rate,
+                "tenure_value": tenure_val,
+                "tenure_unit": tenure_unit,
+                "compounding": compounding,
+                "maturity_amount": maturity_amount,
             }
         )
 
@@ -194,13 +249,28 @@ async def import_transactions_csv(
         key = (item["name"].lower(), item["asset_type"])
         inv = inv_lookup.get(key)
         if inv is None:
-            inv = store.create_investment(
-                {
-                    "name": item["name"],
-                    "asset_type": item["asset_type"],
-                    "current_price": item["price"] if item["price"] is not None else None,
-                }
-            )
+            inv_payload: dict[str, Any] = {
+                "name": item["name"],
+                "asset_type": item["asset_type"],
+                "current_price": item["price"] if item["price"] is not None else None,
+            }
+            if item["sip_status"]:
+                inv_payload["sip_status"] = item["sip_status"]
+            if item["sip_amount"] is not None:
+                inv_payload["sip_amount"] = item["sip_amount"]
+            if item["principal"] is not None:
+                inv_payload["principal_amount"] = item["principal"]
+            if item["rate"] is not None:
+                inv_payload["interest_rate"] = item["rate"]
+            if item["tenure_value"] is not None:
+                inv_payload["tenure_value"] = item["tenure_value"]
+                inv_payload["tenure_unit"] = item["tenure_unit"]
+            if item["compounding"]:
+                inv_payload["compounding_frequency"] = item["compounding"]
+            if item["maturity_amount"] is not None:
+                inv_payload["maturity_amount"] = item["maturity_amount"]
+                inv_payload["maturity_amount_is_manual"] = True
+            inv = store.create_investment(inv_payload)
             inv_lookup[key] = inv
             created_investments += 1
 
@@ -253,6 +323,24 @@ def export_backup(payload_req: BackupRequest, store=Depends(get_store)):
                 "sum_assured": inv.sum_assured,
                 "premium_amount": inv.premium_amount,
                 "premium_frequency": inv.premium_frequency,
+                "folio_number": getattr(inv, "folio_number", None),
+                "invested_amount": getattr(inv, "invested_amount", None),
+                "sip_status": getattr(inv, "sip_status", None),
+                "sip_amount": getattr(inv, "sip_amount", None),
+                "sip_frequency": getattr(inv, "sip_frequency", None),
+                "sip_day": getattr(inv, "sip_day", None),
+                "sip_start_date": inv.sip_start_date.isoformat() if getattr(inv, "sip_start_date", None) else None,
+                "sip_end_date": inv.sip_end_date.isoformat() if getattr(inv, "sip_end_date", None) else None,
+                "sip_stop_date": inv.sip_stop_date.isoformat() if getattr(inv, "sip_stop_date", None) else None,
+                "units_held_manual": getattr(inv, "units_held_manual", None),
+                "fd_number": getattr(inv, "fd_number", None),
+                "principal_amount": getattr(inv, "principal_amount", None),
+                "tenure_value": getattr(inv, "tenure_value", None),
+                "tenure_unit": getattr(inv, "tenure_unit", None),
+                "compounding_frequency": getattr(inv, "compounding_frequency", None),
+                "maturity_amount": getattr(inv, "maturity_amount", None),
+                "maturity_amount_is_manual": bool(getattr(inv, "maturity_amount_is_manual", False)),
+                "tds_note": getattr(inv, "tds_note", None),
                 "status": inv.status,
                 "notes": inv.notes,
                 "transactions": [

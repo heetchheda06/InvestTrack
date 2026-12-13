@@ -4,11 +4,11 @@ A complete, single-user personal investment portfolio tracker built for Indian i
 
 ## Features
 
-- **7 Asset Classes:** Stocks & ETFs, Mutual Funds (with SIPs), Crypto, Gold, Fixed Deposits (with quarterly-compounded accrual estimate), LIC / Insurance Policies, and Other (PPF, NPS, bonds, real estate).
+- **5 Asset Classes:** Stocks & ETFs, Mutual Funds (amount-based with Active/Stopped/No-SIP status), Fixed Deposits (automatic maturity & daily accrued estimate with quarterly/monthly/half-yearly/yearly/simple compounding), LIC / Insurance Policies, and Other (PPF, NPS, bonds, real estate; any legacy Gold/Crypto holdings are automatically migrated to Other).
 - **Accurate Calculations:** Pure-Python calculation engine (`backend/app/calculations.py`) supporting average-cost basis, realised/unrealised/total P&L, return %, XIRR (hidden as `—` if holding period < 30 days), and 90-day FD/LIC maturity & LIC premium due alerts.
 - **Dashboard:** Portfolio summary cards, asset allocation donut chart, monthly invested bar chart, top gainers & losers, and upcoming maturity/premium alerts.
 - **Investments & Detail Views:** Filter, search, sort, dynamic asset-specific forms, quick inline price/value updates, and full transaction history.
-- **Transactions & CSV:** Cross-portfolio transaction ledger with date/type/asset filters, CSV export, and CSV import (auto-creates missing investments).
+- **Transactions & CSV:** Cross-portfolio transaction ledger with date/type/asset filters, CSV export, and CSV import (`name, asset_type, date, type, quantity, price, amount, fees, notes, sip_status, sip_amount, principal, rate, tenure, compounding, maturity_amount`; auto-creates missing investments).
 - **Local Data Safety:** All data stays in `backend/investtrack.db` with one-click JSON backup and restore.
 - **Light & Dark Mode:** Responsive UI that works on desktop and mobile.
 

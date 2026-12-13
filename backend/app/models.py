@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import List, Optional
 
-from sqlalchemy import Date, DateTime, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -10,14 +10,23 @@ from .database import Base
 ASSET_TYPES = (
     "stock_etf",
     "mutual_fund",
-    "crypto",
-    "gold",
     "fd",
     "lic",
     "other",
 )
 
-UNIT_BASED_ASSET_TYPES = ("stock_etf", "mutual_fund", "crypto", "gold")
+UNIT_BASED_ASSET_TYPES = ("stock_etf",)
+
+SIP_STATUSES = ("active", "stopped", "none")
+FD_COMPOUNDING_OPTIONS = (
+    "quarterly",
+    "monthly",
+    "half_yearly",
+    "yearly",
+    "simple",
+    "payout_at_maturity",
+)
+TENURE_UNITS = ("years", "months", "days")
 
 OUTFLOW_TYPES = ("buy", "sip", "deposit", "premium")
 INFLOW_TYPES = ("sell", "maturity", "dividend", "interest", "withdrawal")
@@ -43,6 +52,26 @@ class Investment(Base):
     sum_assured: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     premium_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     premium_frequency: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    # Mutual Fund fields
+    folio_number: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    invested_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    sip_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    sip_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    sip_frequency: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    sip_day: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    sip_start_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    sip_end_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    sip_stop_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    units_held_manual: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # Fixed Deposit fields
+    fd_number: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    principal_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    tenure_value: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    tenure_unit: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    compounding_frequency: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    maturity_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    maturity_amount_is_manual: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    tds_note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -151,3 +180,17 @@ class AuthAttempt(Base):
     failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     last_failed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class AppNotice(Base):
+    __tablename__ = "app_notices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    notice_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    details_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+    dismissed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

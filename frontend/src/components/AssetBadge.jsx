@@ -1,7 +1,5 @@
 import {
   Briefcase,
-  Coins,
-  Gem,
   Landmark,
   Layers,
   Shield,
@@ -13,8 +11,6 @@ import { ASSET_TYPE_MAP } from "../utils/format";
 const ICON_MAP = {
   stock_etf: TrendingUp,
   mutual_fund: Layers,
-  crypto: Coins,
-  gold: Gem,
   fd: Landmark,
   lic: Shield,
   other: Briefcase,

@@ -7,9 +7,10 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import event, text
 
-from .database import Base, engine
+from .database import Base, SessionLocal, engine
 from .routers import alerts, auth, data, investments, portfolio, transactions
 from .security import require_authenticated_session
+from .store import MongoStore, SQLStore
 
 
 @event.listens_for(engine, "connect")
@@ -36,6 +37,31 @@ def _ensure_sqlite_columns():
                     "ALTER TABLE investments ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'active'"
                 )
             )
+        new_inv_cols = {
+            "folio_number": "VARCHAR(80)",
+            "invested_amount": "FLOAT",
+            "sip_status": "VARCHAR(20)",
+            "sip_amount": "FLOAT",
+            "sip_frequency": "VARCHAR(20)",
+            "sip_day": "INTEGER",
+            "sip_start_date": "DATE",
+            "sip_end_date": "DATE",
+            "sip_stop_date": "DATE",
+            "units_held_manual": "FLOAT",
+            "fd_number": "VARCHAR(80)",
+            "principal_amount": "FLOAT",
+            "tenure_value": "INTEGER",
+            "tenure_unit": "VARCHAR(20)",
+            "compounding_frequency": "VARCHAR(30)",
+            "maturity_amount": "FLOAT",
+            "maturity_amount_is_manual": "BOOLEAN NOT NULL DEFAULT 0",
+            "tds_note": "VARCHAR(500)",
+        }
+        for col_name, col_type in new_inv_cols.items():
+            if col_name not in cols:
+                conn.execute(
+                    text(f"ALTER TABLE investments ADD COLUMN {col_name} {col_type}")
+                )
         user_cols = {
             row[1]
             for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()
@@ -58,6 +84,13 @@ async def lifespan(_app: FastAPI):
     if not os.getenv("MONGODB_URI"):
         Base.metadata.create_all(bind=engine)
         _ensure_sqlite_columns()
+        db = SessionLocal()
+        try:
+            SQLStore(db).migrate_removed_asset_types()
+        finally:
+            db.close()
+    else:
+        MongoStore().migrate_removed_asset_types()
     yield
 
 

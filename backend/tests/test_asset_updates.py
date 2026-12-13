@@ -1,0 +1,317 @@
+from datetime import date, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+
+from app.calculations import (
+    ASSET_TYPE_LABELS,
+    calculate_fd_accrued_value,
+    calculate_fd_maturity,
+    calculate_investment_metrics,
+)
+from app.database import Base, get_db
+from app.main import app
+from app.models import ASSET_TYPES, Investment, Transaction
+from app.security import CSRF_COOKIE_NAME
+from app.store import SQLStore
+
+
+@pytest.fixture()
+def client_and_db(tmp_path):
+    db_file = tmp_path / "test_updates.db"
+    engine = create_engine(
+        f"sqlite:///{db_file}", connect_args={"check_same_thread": False}
+    )
+
+    @event.listens_for(engine, "connect")
+    def _pragma(dbapi_connection, _):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    Base.metadata.create_all(bind=engine)
+
+    def override_get_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as c:
+        pw = "StrongPassword!123"
+        s1 = c.post(
+            "/api/auth/setup",
+            json={
+                "name": "Test User",
+                "email": "test@example.com",
+                "username": "testuser",
+                "password": pw,
+            },
+        ).json()
+        s2 = c.post(
+            "/api/auth/step2/set-pin",
+            json={"step_token": s1["step_token"], "pin": "2580", "confirm_pin": "2580"},
+        ).json()
+        c.post(
+            "/api/auth/step3",
+            json={"step_token": s2["step_token"], "password": pw},
+        )
+        c.headers.update({"X-CSRF-Token": c.cookies.get(CSRF_COOKIE_NAME, "")})
+        db = TestingSessionLocal()
+        try:
+            yield c, db
+        finally:
+            db.close()
+    app.dependency_overrides.clear()
+
+
+def test_fd_maturity_calculations_and_manual_override():
+    # Quarterly compounding: ₹2,00,000 at 7% for 1 year
+    mat_q, int_q, yield_q, mat_date_y = calculate_fd_maturity(
+        principal=200000,
+        interest_rate=7.0,
+        tenure_value=1,
+        tenure_unit="years",
+        start_date=date(2025, 1, 1),
+        compounding_frequency="quarterly",
+    )
+    assert mat_date_y == date(2026, 1, 1)
+    assert abs(mat_q - 214371.81) < 1.0
+    assert abs(int_q - 14371.81) < 1.0
+    assert abs(yield_q - 7.19) < 0.05
+
+    # Monthly compounding
+    mat_m, int_m, _, mat_date_m = calculate_fd_maturity(
+        principal=100000,
+        interest_rate=6.0,
+        tenure_value=6,
+        tenure_unit="months",
+        start_date=date(2025, 1, 15),
+        compounding_frequency="monthly",
+    )
+    assert mat_date_m == date(2025, 7, 15)
+    assert mat_m > 103000.0
+    assert int_m == round(mat_m - 100000.0, 2)
+
+    # Yearly compounding
+    mat_y, _, _, _ = calculate_fd_maturity(
+        principal=100000,
+        interest_rate=8.0,
+        tenure_value=2,
+        tenure_unit="years",
+        start_date=date(2025, 1, 1),
+        compounding_frequency="yearly",
+    )
+    assert mat_y == 116640.0
+
+    # Simple interest with tenure in days
+    mat_s, int_s, _, mat_date_d = calculate_fd_maturity(
+        principal=100000,
+        interest_rate=7.3,
+        tenure_value=100,
+        tenure_unit="days",
+        start_date=date(2025, 1, 1),
+        compounding_frequency="simple",
+    )
+    assert mat_date_d == date(2025, 4, 11)
+    assert abs(int_s - 2000.0) < 1.0
+    assert abs(mat_s - 102000.0) < 1.0
+
+    # Accrued value stops growing at maturity
+    v_at_mat = calculate_fd_accrued_value(
+        [(date(2024, 1, 1), 100000.0)],
+        interest_rate=7.0,
+        as_of_date=date(2025, 1, 1),
+        maturity_date=date(2025, 1, 1),
+        compounding_frequency="quarterly",
+    )
+    v_after_mat = calculate_fd_accrued_value(
+        [(date(2024, 1, 1), 100000.0)],
+        interest_rate=7.0,
+        as_of_date=date(2026, 6, 1),
+        maturity_date=date(2025, 1, 1),
+        compounding_frequency="quarterly",
+    )
+    assert v_at_mat == v_after_mat
+
+    # Manual maturity override respected in metrics
+    fd_inv = {
+        "id": 1,
+        "name": "Bank FD",
+        "asset_type": "fd",
+        "principal_amount": 200000.0,
+        "interest_rate": 7.0,
+        "tenure_value": 1,
+        "tenure_unit": "years",
+        "compounding_frequency": "quarterly",
+        "start_date": date(2025, 1, 1),
+        "maturity_date": date(2026, 1, 1),
+        "maturity_amount": 214500.0,
+        "maturity_amount_is_manual": True,
+    }
+    m = calculate_investment_metrics(fd_inv, [], as_of_date=date(2026, 2, 1))
+    assert m.fd_maturity_amount == 214500.0
+    assert m.fd_interest_earned == 14500.0
+    assert m.current_value == 214500.0
+
+
+def test_mutual_fund_math_sip_transitions_and_portfolio_total(client_and_db):
+    client, _ = client_and_db
+
+    # Active SIP without sip_amount should be rejected
+    bad = client.post(
+        "/api/investments",
+        json={
+            "name": "Bad MF",
+            "asset_type": "mutual_fund",
+            "invested_amount": 50000,
+            "current_value": 55000,
+            "sip_status": "active",
+        },
+    )
+    assert bad.status_code == 422
+
+    # Valid active MF without transactions -> approximate XIRR & gain/loss math
+    res = client.post(
+        "/api/investments",
+        json={
+            "name": "Nifty 50 Index Fund",
+            "asset_type": "mutual_fund",
+            "platform": "HDFC AMC",
+            "invested_amount": 100000,
+            "current_value": 115000,
+            "sip_status": "active",
+            "sip_amount": 5000,
+            "sip_frequency": "monthly",
+            "sip_day": 10,
+            "sip_start_date": (date.today() - timedelta(days=200)).isoformat(),
+        },
+    )
+    assert res.status_code == 201
+    mf = res.json()
+    assert mf["metrics"]["total_invested"] == 100000.0
+    assert mf["metrics"]["current_value"] == 115000.0
+    assert mf["metrics"]["total_pnl"] == 15000.0
+    assert mf["metrics"]["return_pct"] == 15.0
+    assert mf["metrics"]["xirr_is_approximate"] is True
+    assert mf["metrics"]["xirr"] is not None
+    assert mf["metrics"]["next_sip_date"] is not None
+
+    # Portfolio summary active SIPs card data
+    summary = client.get("/api/portfolio/summary").json()
+    assert summary["summary"]["active_sips_count"] == 1
+    assert summary["summary"]["active_sips_monthly_total"] == 5000.0
+
+    # Stop SIP -> records stop date and drops active SIP count to 0
+    stop_res = client.patch(
+        f"/api/investments/{mf['id']}/sip-status",
+        json={"sip_status": "stopped"},
+    )
+    assert stop_res.status_code == 200
+    assert stop_res.json()["sip_status"] == "stopped"
+    assert stop_res.json()["sip_stop_date"] == date.today().isoformat()
+
+    summary2 = client.get("/api/portfolio/summary").json()
+    assert summary2["summary"]["active_sips_count"] == 0
+    assert summary2["summary"]["active_sips_monthly_total"] == 0.0
+
+    # Resume SIP
+    resume_res = client.patch(
+        f"/api/investments/{mf['id']}/sip-status",
+        json={"sip_status": "active"},
+    )
+    assert resume_res.status_code == 200
+    assert resume_res.json()["sip_status"] == "active"
+    assert resume_res.json()["sip_stop_date"] is None
+
+
+def test_stock_cannot_sell_more_than_held(client_and_db):
+    client, _ = client_and_db
+    inv = client.post(
+        "/api/investments",
+        json={"name": "Infosys", "asset_type": "stock_etf", "current_price": 1800},
+    ).json()
+    client.post(
+        "/api/transactions",
+        json={
+            "investment_id": inv["id"],
+            "type": "buy",
+            "date": date.today().isoformat(),
+            "quantity": 10,
+            "price": 1600,
+        },
+    )
+    oversell = client.post(
+        "/api/transactions",
+        json={
+            "investment_id": inv["id"],
+            "type": "sell",
+            "date": date.today().isoformat(),
+            "quantity": 12,
+            "price": 1800,
+        },
+    )
+    assert oversell.status_code == 422
+    assert "only 10 units held" in oversell.json()["detail"]
+
+
+def test_gold_crypto_removed_and_migrated_to_other(client_and_db):
+    assert "gold" not in ASSET_TYPES
+    assert "crypto" not in ASSET_TYPES
+    assert "gold" not in ASSET_TYPE_LABELS
+    assert "crypto" not in ASSET_TYPE_LABELS
+
+    client, db_session = client_and_db
+
+    # API rejects gold and crypto
+    for legacy_type in ("gold", "crypto"):
+        r = client.post(
+            "/api/investments",
+            json={"name": "Legacy Asset", "asset_type": legacy_type},
+        )
+        assert r.status_code == 422
+
+    # Simulate legacy DB rows before migration
+    gold_inv = Investment(name="Sovereign Gold Bond", asset_type="gold", current_price=7800.0)
+    crypto_inv = Investment(name="Bitcoin", asset_type="crypto", current_price=7000000.0)
+    db_session.add_all([gold_inv, crypto_inv])
+    db_session.flush()
+    db_session.add(
+        Transaction(
+            investment_id=gold_inv.id,
+            type="buy",
+            date=date(2024, 1, 1),
+            quantity=10,
+            price=6200.0,
+            amount=62000.0,
+            fees=0.0,
+        )
+    )
+    db_session.commit()
+
+    moved = SQLStore(db_session).migrate_removed_asset_types()
+    assert len(moved) == 2
+
+    db_session.refresh(gold_inv)
+    db_session.refresh(crypto_inv)
+    assert gold_inv.asset_type == "other"
+    assert crypto_inv.asset_type == "other"
+    assert gold_inv.current_value == 78000.0
+    assert len(gold_inv.transactions) == 1
+
+    # One-time notice appears in summary and can be acknowledged
+    summary = client.get("/api/portfolio/summary").json()
+    notices = summary["migration_notices"]
+    assert len(notices) == 1
+    assert "Sovereign Gold Bond" in notices[0]["message"]
+    assert "Bitcoin" in notices[0]["message"]
+
+    ack = client.post(f"/api/portfolio/notices/{notices[0]['id']}/ack")
+    assert ack.status_code == 200
+    summary_after = client.get("/api/portfolio/summary").json()
+    assert summary_after["migration_notices"] == []

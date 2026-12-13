@@ -134,6 +134,24 @@ export default function Dashboard() {
     });
   }, [data]);
 
+  const handleAckNotice = async (id) => {
+    try {
+      await api.ackNotice(id);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              migration_notices: (prev.migration_notices || []).filter(
+                (n) => n.id !== id
+              ),
+            }
+          : prev
+      );
+    } catch {
+      // ignore
+    }
+  };
+
   if (loading) {
     return <DashboardSkeleton />;
   }
@@ -160,7 +178,7 @@ export default function Dashboard() {
           </div>
           <h3>No investments tracked yet</h3>
           <p>
-            Add your first stock, mutual fund, FD, gold, or LIC policy to start
+            Add your first stock, mutual fund, FD, or LIC policy to start
             tracking returns and XIRR.
           </p>
           <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
@@ -193,6 +211,40 @@ export default function Dashboard() {
           <Plus size={16} /> Add Investment
         </button>
       </div>
+
+      {/* One-time Migration Notice */}
+      {data.migration_notices?.length > 0 &&
+        data.migration_notices.map((notice) => (
+          <div
+            key={notice.id}
+            className="alert-banner"
+            style={{
+              marginBottom: "1rem",
+              background: "var(--warn-soft)",
+              borderColor: "rgba(251, 191, 36, 0.35)",
+              color: "var(--text)",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "1rem",
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+              <AlertCircle size={18} style={{ color: "var(--warn)", flexShrink: 0 }} />
+              <div>
+                <strong>{notice.title}:</strong> {notice.message}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => handleAckNotice(notice.id)}
+            >
+              Got it
+            </button>
+          </div>
+        ))}
 
       {/* Alerts Panel */}
       <div className="card glow-panel" style={{ marginBottom: "1.5rem" }}>
@@ -314,6 +366,42 @@ export default function Dashboard() {
           </div>
         </TiltCard>
       </div>
+
+      {/* Active SIPs Summary Strip */}
+      <Link
+        to="/investments?type=mutual_fund"
+        className="card"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "1rem",
+          padding: "0.9rem 1.25rem",
+          marginBottom: "1.5rem",
+          textDecoration: "none",
+          color: "inherit",
+          borderLeft: "4px solid var(--asset-mf)",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+          <span
+            className="badge"
+            style={{ background: "rgba(20, 184, 166, 0.14)", color: "#14B8A6" }}
+          >
+            Mutual Funds
+          </span>
+          <span style={{ fontWeight: 700, fontSize: "0.98rem" }}>
+            Active SIPs: {summary.active_sips_count ?? 0} ·{" "}
+            <span className="tabular-nums">
+              {formatINR(summary.active_sips_monthly_total ?? 0)}
+            </span>{" "}
+            per month
+          </span>
+        </div>
+        <span className="text-muted" style={{ fontSize: "0.85rem" }}>
+          Manage SIPs →
+        </span>
+      </Link>
 
       {/* Charts */}
       <div className="grid-2 gsap-reveal">

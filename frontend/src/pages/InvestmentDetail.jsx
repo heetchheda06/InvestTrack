@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Check, Edit2, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Check, Edit2, Pause, Play, Plus, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import { AssetAvatar, AssetTypeBadge } from "../components/AssetBadge";
 import ConfirmModal from "../components/ConfirmModal";
@@ -85,6 +85,19 @@ export default function InvestmentDetail() {
     }
   };
 
+  const handleToggleSip = async () => {
+    if (!inv) return;
+    const nextStatus = inv.sip_status === "active" ? "stopped" : "active";
+    try {
+      await api.updateSipStatus(inv.id, { sip_status: nextStatus });
+      showToast(nextStatus === "stopped" ? "SIP paused / stopped." : "SIP resumed.");
+      window.dispatchEvent(new Event("investtrack:alerts-updated"));
+      loadDetail();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   const confirmDeleteTx = async () => {
     if (!deletingTx) return;
     setDeleteLoading(true);
@@ -136,6 +149,12 @@ export default function InvestmentDetail() {
               >
                 {inv.status || "active"}
               </span>
+              {inv.asset_type === "mutual_fund" && inv.sip_status === "active" && (
+                <span className="badge badge-gain">SIP Active</span>
+              )}
+              {inv.asset_type === "mutual_fund" && inv.sip_status === "stopped" && (
+                <span className="badge badge-neutral">SIP Stopped</span>
+              )}
             </div>
             <p className="page-subtitle">
               {[inv.symbol, inv.platform].filter(Boolean).join(" • ") || "Personal holding"}
@@ -144,6 +163,12 @@ export default function InvestmentDetail() {
         </div>
 
         <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          {inv.asset_type === "mutual_fund" && (inv.sip_status === "active" || inv.sip_status === "stopped") && (
+            <button className="btn btn-secondary" onClick={handleToggleSip}>
+              {inv.sip_status === "active" ? <Pause size={15} /> : <Play size={15} />}
+              {inv.sip_status === "active" ? "Pause / Stop SIP" : "Resume SIP"}
+            </button>
+          )}
           <button className="btn btn-secondary" onClick={() => setEditOpen(true)}>
             <Edit2 size={15} /> Edit Details
           </button>
@@ -196,7 +221,12 @@ export default function InvestmentDetail() {
             {formatTrendPct(m.return_pct)}
           </div>
           <div className="kpi-sub">
-            XIRR: {m.xirr !== null ? formatSignedPct(m.xirr) : "—"}
+            XIRR: {m.xirr !== null ? `${m.xirr_is_approximate ? "~" : ""}${formatSignedPct(m.xirr)}` : "—"}
+            {m.xirr_is_approximate && (
+              <span className="text-muted" style={{ display: "block", fontSize: "0.72rem" }}>
+                Approximate (no transaction history)
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -205,7 +235,7 @@ export default function InvestmentDetail() {
       <div className="grid-2">
         <div className="card">
           <div className="card-title">
-            Quick Update {isUnit ? "Current Price / NAV" : "Current Value"}
+            Quick Update {isUnit ? "Current Price" : inv.asset_type === "mutual_fund" ? "Current Amount" : "Current Value"}
           </div>
           <form
             onSubmit={handleQuickUpdate}
@@ -235,6 +265,75 @@ export default function InvestmentDetail() {
         <div className="card">
           <div className="card-title">Asset Details</div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.86rem" }}>
+            {inv.folio_number && (
+              <div>
+                <span className="text-muted">Folio No:</span>{" "}
+                <strong>{inv.folio_number}</strong>
+              </div>
+            )}
+            {inv.sip_amount !== null && (
+              <div>
+                <span className="text-muted">SIP Amount:</span>{" "}
+                <strong>{formatINR(inv.sip_amount)}</strong>
+              </div>
+            )}
+            {inv.sip_status === "active" && m.next_sip_date && (
+              <div>
+                <span className="text-muted">Next SIP Date:</span>{" "}
+                <strong>{formatDate(m.next_sip_date)}</strong>
+              </div>
+            )}
+            {inv.sip_stop_date && (
+              <div>
+                <span className="text-muted">SIP Stopped:</span>{" "}
+                <strong>{formatDate(inv.sip_stop_date)}</strong>
+              </div>
+            )}
+            {inv.fd_number && (
+              <div>
+                <span className="text-muted">FD No:</span>{" "}
+                <strong>{inv.fd_number}</strong>
+              </div>
+            )}
+            {inv.principal_amount !== null && (
+              <div>
+                <span className="text-muted">Principal:</span>{" "}
+                <strong>{formatINR(inv.principal_amount)}</strong>
+              </div>
+            )}
+            {inv.tenure_value && (
+              <div>
+                <span className="text-muted">Period:</span>{" "}
+                <strong style={{ textTransform: "capitalize" }}>
+                  {inv.tenure_value} {inv.tenure_unit || "years"}
+                </strong>
+              </div>
+            )}
+            {inv.compounding_frequency && (
+              <div>
+                <span className="text-muted">Compounding:</span>{" "}
+                <strong style={{ textTransform: "capitalize" }}>
+                  {inv.compounding_frequency.replace(/_/g, " ")}
+                </strong>
+              </div>
+            )}
+            {m.fd_maturity_amount !== null && (
+              <div>
+                <span className="text-muted">Maturity Amount:</span>{" "}
+                <strong>{formatINR(m.fd_maturity_amount)}</strong>{" "}
+                {inv.maturity_amount_is_manual && (
+                  <span className="badge badge-neutral" style={{ fontSize: "0.68rem" }}>
+                    Manually set
+                  </span>
+                )}
+              </div>
+            )}
+            {m.fd_effective_yield !== null && (
+              <div>
+                <span className="text-muted">Effective Yield:</span>{" "}
+                <strong>{m.fd_effective_yield}%</strong>
+              </div>
+            )}
             {inv.interest_rate !== null && (
               <div>
                 <span className="text-muted">Interest Rate:</span>{" "}
@@ -271,9 +370,35 @@ export default function InvestmentDetail() {
                 <strong style={{ textTransform: "capitalize" }}>{inv.premium_frequency}</strong>
               </div>
             )}
+            {inv.tds_note && (
+              <div style={{ gridColumn: "1 / -1" }}>
+                <span className="text-muted">TDS / Senior Citizen Note:</span> {inv.tds_note}
+              </div>
+            )}
             {inv.notes && (
               <div style={{ gridColumn: "1 / -1" }}>
                 <span className="text-muted">Notes:</span> {inv.notes}
+              </div>
+            )}
+            {inv.asset_type === "fd" && m.fd_maturity_amount !== null && (
+              <div
+                style={{
+                  gridColumn: "1 / -1",
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: "0.55rem",
+                  padding: "0.65rem 0.8rem",
+                  borderRadius: "var(--radius-sm)",
+                  background: "var(--warn-soft)",
+                  border: "1px solid rgba(251, 191, 36, 0.35)",
+                  fontSize: "0.82rem",
+                  marginTop: "0.3rem",
+                }}
+              >
+                <AlertTriangle size={15} style={{ color: "var(--warn)", flexShrink: 0, marginTop: 2 }} />
+                <span>
+                  Please double-check the maturity amount. This app may make mistakes, so verify it with your bank&apos;s FD receipt or certificate.
+                </span>
               </div>
             )}
             {!inv.interest_rate &&

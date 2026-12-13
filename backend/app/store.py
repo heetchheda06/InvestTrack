@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from .database import get_db
 from .models import (
     AlertState,
+    AppNotice,
     AuthAttempt,
     Investment,
     OtpCode,
@@ -382,6 +384,63 @@ class SQLStore:
         self.db.commit()
         return inv_count, tx_count
 
+    # --- Migration & Notices ---
+    def migrate_removed_asset_types(self) -> list[dict[str, str]]:
+        legacy = (
+            self.db.query(Investment)
+            .options(selectinload(Investment.transactions))
+            .filter(Investment.asset_type.in_(["gold", "crypto"]))
+            .all()
+        )
+        if not legacy:
+            return []
+
+        moved: list[dict[str, str]] = []
+        for inv in legacy:
+            old_type = inv.asset_type
+            old_label = "Gold" if old_type == "gold" else "Crypto"
+            if inv.current_value is None and inv.current_price is not None:
+                units = 0.0
+                for tx in inv.transactions:
+                    if tx.type in ("buy", "sip", "deposit") and tx.quantity:
+                        units += float(tx.quantity)
+                    elif tx.type in ("sell", "withdrawal", "maturity") and tx.quantity:
+                        units = max(0.0, units - float(tx.quantity))
+                if units > 0:
+                    inv.current_value = round(units * float(inv.current_price), 2)
+            inv.asset_type = "other"
+            tag = f"[Migrated from {old_label}]"
+            if tag not in (inv.notes or ""):
+                inv.notes = f"{inv.notes} {tag}".strip() if inv.notes else tag
+            moved.append({"name": inv.name, "from_type": old_label})
+
+        names_str = ", ".join(f"{m['name']} ({m['from_type']})" for m in moved)
+        notice = AppNotice(
+            notice_type="asset_type_migration",
+            title="Gold & Crypto moved to Other",
+            message=f"Moved {len(moved)} investment(s) from removed categories to Other without data loss: {names_str}.",
+            details_json=json.dumps(moved),
+        )
+        self.db.add(notice)
+        self.db.commit()
+        return moved
+
+    def list_active_notices(self) -> list[AppNotice]:
+        return (
+            self.db.query(AppNotice)
+            .filter(AppNotice.dismissed_at.is_(None))
+            .order_by(AppNotice.id.desc())
+            .all()
+        )
+
+    def dismiss_notice(self, notice_id: int) -> bool:
+        notice = self.db.query(AppNotice).filter(AppNotice.id == notice_id).first()
+        if not notice:
+            return False
+        notice.dismissed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        self.db.commit()
+        return True
+
 
 # --- MongoDB Store ---
 
@@ -469,6 +528,24 @@ class MongoStore:
             sum_assured=doc.get("sum_assured"),
             premium_amount=doc.get("premium_amount"),
             premium_frequency=doc.get("premium_frequency"),
+            folio_number=doc.get("folio_number"),
+            invested_amount=doc.get("invested_amount"),
+            sip_status=doc.get("sip_status"),
+            sip_amount=doc.get("sip_amount"),
+            sip_frequency=doc.get("sip_frequency"),
+            sip_day=doc.get("sip_day"),
+            sip_start_date=_to_date(doc.get("sip_start_date")),
+            sip_end_date=_to_date(doc.get("sip_end_date")),
+            sip_stop_date=_to_date(doc.get("sip_stop_date")),
+            units_held_manual=doc.get("units_held_manual"),
+            fd_number=doc.get("fd_number"),
+            principal_amount=doc.get("principal_amount"),
+            tenure_value=doc.get("tenure_value"),
+            tenure_unit=doc.get("tenure_unit"),
+            compounding_frequency=doc.get("compounding_frequency"),
+            maturity_amount=doc.get("maturity_amount"),
+            maturity_amount_is_manual=bool(doc.get("maturity_amount_is_manual", False)),
+            tds_note=doc.get("tds_note"),
             status=doc.get("status", "active"),
             notes=doc.get("notes"),
             created_at=_to_dt(doc.get("created_at")) or _utc_now(),
@@ -669,7 +746,11 @@ class MongoStore:
         doc["id"] = self._next_id("investments")
         doc["start_date"] = _ser_date(doc.get("start_date"))
         doc["maturity_date"] = _ser_date(doc.get("maturity_date"))
+        doc["sip_start_date"] = _ser_date(doc.get("sip_start_date"))
+        doc["sip_end_date"] = _ser_date(doc.get("sip_end_date"))
+        doc["sip_stop_date"] = _ser_date(doc.get("sip_stop_date"))
         doc.setdefault("status", "active")
+        doc.setdefault("maturity_amount_is_manual", False)
         doc["created_at"] = now
         doc["updated_at"] = now
         self.db["investments"].insert_one(doc)
@@ -679,10 +760,9 @@ class MongoStore:
         self, investment_id: int, updates: dict[str, Any]
     ) -> Optional[SimpleNamespace]:
         upd = dict(updates)
-        if "start_date" in upd:
-            upd["start_date"] = _ser_date(upd["start_date"])
-        if "maturity_date" in upd:
-            upd["maturity_date"] = _ser_date(upd["maturity_date"])
+        for dfield in ("start_date", "maturity_date", "sip_start_date", "sip_end_date", "sip_stop_date"):
+            if dfield in upd:
+                upd[dfield] = _ser_date(upd[dfield])
         upd["updated_at"] = _utc_now()
         res = self.db["investments"].update_one({"id": investment_id}, {"$set": upd})
         if res.matched_count == 0:
@@ -834,6 +914,70 @@ class MongoStore:
                 self.create_transaction(tx_copy)
                 tx_count += 1
         return inv_count, tx_count
+
+    # --- Migration & Notices ---
+    def migrate_removed_asset_types(self) -> list[dict[str, str]]:
+        docs = list(self.db["investments"].find({"asset_type": {"$in": ["gold", "crypto"]}}))
+        if not docs:
+            return []
+        moved: list[dict[str, str]] = []
+        for d in docs:
+            old_type = d["asset_type"]
+            old_label = "Gold" if old_type == "gold" else "Crypto"
+            upd: dict[str, Any] = {"asset_type": "other", "updated_at": _utc_now()}
+            if d.get("current_value") is None and d.get("current_price") is not None:
+                txs = list(self.db["transactions"].find({"investment_id": d["id"]}))
+                units = 0.0
+                for tx in txs:
+                    if tx.get("type") in ("buy", "sip", "deposit") and tx.get("quantity"):
+                        units += float(tx["quantity"])
+                    elif tx.get("type") in ("sell", "withdrawal", "maturity") and tx.get("quantity"):
+                        units = max(0.0, units - float(tx["quantity"]))
+                if units > 0:
+                    upd["current_value"] = round(units * float(d["current_price"]), 2)
+            tag = f"[Migrated from {old_label}]"
+            notes = d.get("notes") or ""
+            if tag not in notes:
+                upd["notes"] = f"{notes} {tag}".strip() if notes else tag
+            self.db["investments"].update_one({"id": d["id"]}, {"$set": upd})
+            moved.append({"name": d["name"], "from_type": old_label})
+
+        names_str = ", ".join(f"{m['name']} ({m['from_type']})" for m in moved)
+        self.db["app_notices"].insert_one(
+            {
+                "id": self._next_id("app_notices"),
+                "notice_type": "asset_type_migration",
+                "title": "Gold & Crypto moved to Other",
+                "message": f"Moved {len(moved)} investment(s) from removed categories to Other without data loss: {names_str}.",
+                "details_json": json.dumps(moved),
+                "created_at": _utc_now(),
+                "dismissed_at": None,
+            }
+        )
+        return moved
+
+    def list_active_notices(self) -> list[SimpleNamespace]:
+        docs = list(
+            self.db["app_notices"].find({"dismissed_at": None}).sort("id", -1)
+        )
+        return [
+            SimpleNamespace(
+                id=d["id"],
+                notice_type=d["notice_type"],
+                title=d["title"],
+                message=d["message"],
+                details_json=d.get("details_json"),
+                created_at=_to_dt(d.get("created_at")) or _utc_now(),
+                dismissed_at=_to_dt(d.get("dismissed_at")),
+            )
+            for d in docs
+        ]
+
+    def dismiss_notice(self, notice_id: int) -> bool:
+        res = self.db["app_notices"].update_one(
+            {"id": notice_id}, {"$set": {"dismissed_at": _utc_now()}}
+        )
+        return res.matched_count > 0
 
 
 def get_store(db: Session = Depends(get_db)):

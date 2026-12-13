@@ -3,7 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from ..calculations import calculate_investment_metrics
+from ..calculations import calculate_fd_maturity, calculate_investment_metrics
 from ..schemas import (
     AssetType,
     InvestmentCreate,
@@ -12,6 +12,7 @@ from ..schemas import (
     InvestmentResponse,
     InvestmentUpdate,
     QuickValueUpdate,
+    SipStatusUpdate,
     TransactionResponse,
 )
 from ..store import get_store
@@ -40,6 +41,24 @@ def _serialize_investment(inv) -> InvestmentResponse:
         sum_assured=inv.sum_assured,
         premium_amount=inv.premium_amount,
         premium_frequency=inv.premium_frequency,
+        folio_number=getattr(inv, "folio_number", None),
+        invested_amount=getattr(inv, "invested_amount", None),
+        sip_status=getattr(inv, "sip_status", None),
+        sip_amount=getattr(inv, "sip_amount", None),
+        sip_frequency=getattr(inv, "sip_frequency", None),
+        sip_day=getattr(inv, "sip_day", None),
+        sip_start_date=getattr(inv, "sip_start_date", None),
+        sip_end_date=getattr(inv, "sip_end_date", None),
+        sip_stop_date=getattr(inv, "sip_stop_date", None),
+        units_held_manual=getattr(inv, "units_held_manual", None),
+        fd_number=getattr(inv, "fd_number", None),
+        principal_amount=getattr(inv, "principal_amount", None),
+        tenure_value=getattr(inv, "tenure_value", None),
+        tenure_unit=getattr(inv, "tenure_unit", None),
+        compounding_frequency=getattr(inv, "compounding_frequency", None),
+        maturity_amount=getattr(inv, "maturity_amount", None),
+        maturity_amount_is_manual=bool(getattr(inv, "maturity_amount_is_manual", False)),
+        tds_note=getattr(inv, "tds_note", None),
         status=effective_status,
         notes=inv.notes,
         created_at=inv.created_at,
@@ -81,7 +100,22 @@ def list_investments(
 
 @router.post("", response_model=InvestmentResponse, status_code=status.HTTP_201_CREATED)
 def create_investment(payload: InvestmentCreate, store=Depends(get_store)):
-    inv = store.create_investment(payload.model_dump())
+    data = payload.model_dump()
+    if data.get("asset_type") == "fd":
+        calc_mat, _, _, calc_mat_date = calculate_fd_maturity(
+            principal=data.get("principal_amount"),
+            interest_rate=data.get("interest_rate"),
+            tenure_value=data.get("tenure_value"),
+            tenure_unit=data.get("tenure_unit"),
+            start_date=data.get("start_date"),
+            maturity_date=data.get("maturity_date"),
+            compounding_frequency=data.get("compounding_frequency") or "quarterly",
+        )
+        if not data.get("maturity_date") and calc_mat_date:
+            data["maturity_date"] = calc_mat_date
+        if not data.get("maturity_amount_is_manual") and calc_mat is not None:
+            data["maturity_amount"] = calc_mat
+    inv = store.create_investment(data)
     return _serialize_investment(inv)
 
 
@@ -129,6 +163,36 @@ def update_investment(
             detail="Maturity date cannot be earlier than start date.",
         )
 
+    updated = store.update_investment(investment_id, updates)
+    return _serialize_investment(updated)
+
+
+@router.patch("/{investment_id}/sip-status", response_model=InvestmentResponse)
+def update_sip_status(
+    investment_id: int, payload: SipStatusUpdate, store=Depends(get_store)
+):
+    inv = store.get_investment(investment_id)
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
+    if inv.asset_type != "mutual_fund":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="SIP status is only applicable to mutual funds.",
+        )
+
+    change_dt = payload.change_date or date.today()
+    updates: dict = {"sip_status": payload.sip_status}
+    if payload.sip_status == "stopped":
+        updates["sip_stop_date"] = change_dt
+    elif payload.sip_status == "active":
+        updates["sip_stop_date"] = None
+        if payload.sip_amount is not None:
+            updates["sip_amount"] = payload.sip_amount
+        elif not getattr(inv, "sip_amount", None) or inv.sip_amount <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="SIP amount > 0 is required to resume an active SIP.",
+            )
     updated = store.update_investment(investment_id, updates)
     return _serialize_investment(updated)
 

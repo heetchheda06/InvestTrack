@@ -8,16 +8,22 @@ from typing import Any, Iterable, Optional, Sequence
 
 OUTFLOW_TYPES = frozenset({"buy", "sip", "deposit", "premium"})
 INFLOW_TYPES = frozenset({"sell", "maturity", "dividend", "interest", "withdrawal"})
-UNIT_BASED_ASSET_TYPES = frozenset({"stock_etf", "mutual_fund", "crypto", "gold"})
+UNIT_BASED_ASSET_TYPES = frozenset({"stock_etf"})
 
 ASSET_TYPE_LABELS = {
     "stock_etf": "Stocks & ETFs",
     "mutual_fund": "Mutual Funds",
-    "crypto": "Crypto",
-    "gold": "Gold",
     "fd": "Fixed Deposits",
     "lic": "LIC / Insurance",
     "other": "Other",
+}
+
+FD_COMPOUNDING_N = {
+    "quarterly": 4,
+    "monthly": 12,
+    "half_yearly": 2,
+    "yearly": 1,
+    "payout_at_maturity": 4,
 }
 
 FREQUENCY_MONTHS = {
@@ -42,7 +48,12 @@ class InvestmentMetrics:
     total_pnl: float
     return_pct: float
     xirr: Optional[float]
+    xirr_is_approximate: bool = False
     next_premium_due: Optional[date] = None
+    next_sip_date: Optional[date] = None
+    fd_maturity_amount: Optional[float] = None
+    fd_interest_earned: Optional[float] = None
+    fd_effective_yield: Optional[float] = None
 
 
 def add_months(d: date, months: int) -> date:
@@ -140,15 +151,87 @@ def calculate_xirr(
     return None
 
 
+def calculate_fd_maturity_date(
+    start_date: Optional[date],
+    tenure_value: Optional[int],
+    tenure_unit: Optional[str],
+) -> Optional[date]:
+    if not start_date or not tenure_value or tenure_value <= 0:
+        return None
+    unit = (tenure_unit or "years").lower()
+    if unit == "years":
+        return add_months(start_date, int(tenure_value) * 12)
+    if unit == "months":
+        return add_months(start_date, int(tenure_value))
+    if unit == "days":
+        return start_date + timedelta(days=int(tenure_value))
+    return None
+
+
+def calculate_fd_maturity(
+    principal: Optional[float],
+    interest_rate: Optional[float],
+    tenure_value: Optional[int] = None,
+    tenure_unit: Optional[str] = None,
+    start_date: Optional[date] = None,
+    maturity_date: Optional[date] = None,
+    compounding_frequency: Optional[str] = "quarterly",
+) -> tuple[Optional[float], Optional[float], Optional[float], Optional[date]]:
+    """
+    Compute (maturity_amount, interest_earned, effective_annual_yield, computed_maturity_date).
+    """
+    computed_mat_date = maturity_date or calculate_fd_maturity_date(
+        start_date, tenure_value, tenure_unit
+    )
+    if principal is None or principal <= 0:
+        return None, None, None, computed_mat_date
+
+    rate_pct = float(interest_rate or 0.0)
+    r = rate_pct / 100.0
+    comp = (compounding_frequency or "quarterly").lower()
+
+    if tenure_value and tenure_value > 0:
+        unit = (tenure_unit or "years").lower()
+        if unit == "years":
+            t = float(tenure_value)
+        elif unit == "months":
+            t = float(tenure_value) / 12.0
+        else:
+            t = float(tenure_value) / 365.0
+    elif start_date and computed_mat_date and computed_mat_date > start_date:
+        t = (computed_mat_date - start_date).days / 365.0
+    else:
+        return round(float(principal), 2), 0.0, 0.0, computed_mat_date
+
+    p = float(principal)
+    if comp == "simple":
+        maturity_amt = p * (1.0 + r * t)
+        interest_earned = maturity_amt - p
+        eff_yield = ((interest_earned / p / t) * 100.0) if (p > 0 and t > 0) else rate_pct
+    else:
+        n = FD_COMPOUNDING_N.get(comp, 4)
+        maturity_amt = p * ((1.0 + r / n) ** (n * t))
+        interest_earned = maturity_amt - p
+        eff_yield = (((1.0 + r / n) ** n) - 1.0) * 100.0 if r > 0 else 0.0
+
+    return (
+        round(maturity_amt, 2),
+        round(interest_earned, 2),
+        round(eff_yield, 2),
+        computed_mat_date,
+    )
+
+
 def calculate_fd_accrued_value(
     principal_flows: Sequence[tuple[date, float]],
     interest_rate: Optional[float],
     as_of_date: date,
     maturity_date: Optional[date] = None,
+    compounding_frequency: Optional[str] = "quarterly",
 ) -> float:
     """
-    Calculate accrued FD value using quarterly compounding:
-      A = P * (1 + r / (4 * 100)) ** (4 * t)
+    Calculate accrued FD value using the configured compounding (default quarterly):
+      A = P * (1 + r / n) ** (n * t)  or  P * (1 + r * t) for simple interest
     where t = days / 365.0 up to min(as_of_date, maturity_date).
     """
     if not principal_flows:
@@ -156,6 +239,8 @@ def calculate_fd_accrued_value(
 
     end_date = min(as_of_date, maturity_date) if maturity_date else as_of_date
     rate = (interest_rate or 0.0) / 100.0
+    comp = (compounding_frequency or "quarterly").lower()
+    n = FD_COMPOUNDING_N.get(comp, 4)
     total_accrued = 0.0
 
     for start_d, amount in principal_flows:
@@ -166,9 +251,44 @@ def calculate_fd_accrued_value(
             total_accrued += amount
         else:
             t = days / 365.0
-            total_accrued += amount * ((1.0 + rate / 4.0) ** (4.0 * t))
+            if comp == "simple":
+                total_accrued += amount * (1.0 + rate * t)
+            else:
+                total_accrued += amount * ((1.0 + rate / n) ** (n * t))
 
     return round(total_accrued, 2)
+
+
+def calculate_next_sip_date(
+    sip_status: Optional[str],
+    sip_day: Optional[int],
+    sip_frequency: Optional[str],
+    sip_start_date: Optional[date],
+    sip_end_date: Optional[date],
+    as_of_date: date,
+) -> Optional[date]:
+    if sip_status != "active" or not sip_day:
+        return None
+    day_clamped = max(1, min(31, int(sip_day)))
+    step_months = FREQUENCY_MONTHS.get((sip_frequency or "monthly").lower(), 1)
+    anchor = sip_start_date or as_of_date
+    last_dom = calendar.monthrange(anchor.year, anchor.month)[1]
+    candidate = date(anchor.year, anchor.month, min(day_clamped, last_dom))
+    if candidate < anchor:
+        candidate = add_months(candidate, step_months)
+        last_dom = calendar.monthrange(candidate.year, candidate.month)[1]
+        candidate = date(candidate.year, candidate.month, min(day_clamped, last_dom))
+
+    guard = 0
+    while candidate < as_of_date and guard < 600:
+        candidate = add_months(candidate, step_months)
+        last_dom = calendar.monthrange(candidate.year, candidate.month)[1]
+        candidate = date(candidate.year, candidate.month, min(day_clamped, last_dom))
+        guard += 1
+
+    if sip_end_date and candidate > sip_end_date:
+        return None
+    return candidate
 
 
 def _get(obj: Any, attr: str, default: Any = None) -> Any:
@@ -277,9 +397,66 @@ def calculate_investment_metrics(
                                 remaining_to_reduce = 0.0
                         fd_deposit_lots = new_lots
 
+    xirr_is_approximate = False
+    fd_maturity_amount: Optional[float] = None
+    fd_interest_earned: Optional[float] = None
+    fd_effective_yield: Optional[float] = None
+    next_sip_date: Optional[date] = None
+
+    if asset_type == "mutual_fund":
+        inv_amt = _get(investment, "invested_amount")
+        if not sorted_txs and inv_amt is not None and float(inv_amt) > 0:
+            total_invested = float(inv_amt)
+            cost_basis = total_invested
+            xirr_is_approximate = True
+            start_ref = _get(investment, "sip_start_date") or _get(investment, "start_date")
+            if start_ref is not None:
+                cash_flows.append((start_ref, -total_invested))
+        manual_units = _get(investment, "units_held_manual")
+        if units_held <= 0 and manual_units is not None and float(manual_units) > 0:
+            units_held = float(manual_units)
+        next_sip_date = calculate_next_sip_date(
+            _get(investment, "sip_status"),
+            _get(investment, "sip_day"),
+            _get(investment, "sip_frequency"),
+            _get(investment, "sip_start_date"),
+            _get(investment, "sip_end_date"),
+            ref_date,
+        )
+
+    if asset_type == "fd":
+        p_amt = _get(investment, "principal_amount")
+        if not sorted_txs and p_amt is not None and float(p_amt) > 0:
+            total_invested = float(p_amt)
+            cost_basis = total_invested
+            start_ref = _get(investment, "start_date") or ref_date
+            fd_deposit_lots = [(start_ref, total_invested)]
+            cash_flows.append((start_ref, -total_invested))
+
+        principal_for_mat = float(p_amt) if p_amt is not None else (total_invested if total_invested > 0 else cost_basis)
+        calc_mat, calc_int, calc_yield, _ = calculate_fd_maturity(
+            principal=principal_for_mat,
+            interest_rate=_get(investment, "interest_rate"),
+            tenure_value=_get(investment, "tenure_value"),
+            tenure_unit=_get(investment, "tenure_unit"),
+            start_date=_get(investment, "start_date"),
+            maturity_date=_get(investment, "maturity_date"),
+            compounding_frequency=_get(investment, "compounding_frequency") or "quarterly",
+        )
+        if _get(investment, "maturity_amount_is_manual") and _get(investment, "maturity_amount") is not None:
+            fd_maturity_amount = round(float(_get(investment, "maturity_amount")), 2)
+            fd_interest_earned = round(fd_maturity_amount - principal_for_mat, 2)
+            fd_effective_yield = calc_yield
+        else:
+            fd_maturity_amount = calc_mat
+            fd_interest_earned = calc_int
+            fd_effective_yield = calc_yield
+
     average_buy_price: Optional[float] = None
     if is_unit_based:
         average_buy_price = round(cost_basis / units_held, 4) if units_held > 0 else 0.0
+    elif asset_type == "mutual_fund" and units_held > 0 and cost_basis > 0:
+        average_buy_price = round(cost_basis / units_held, 4)
 
     # Current value calculation
     manual_value = _get(investment, "current_value")
@@ -287,22 +464,39 @@ def calculate_investment_metrics(
 
     if is_unit_based:
         current_value = units_held * float(current_price or 0.0)
+    elif asset_type == "mutual_fund":
+        if manual_value is not None:
+            current_value = float(manual_value)
+        elif units_held > 0 and current_price is not None:
+            current_value = units_held * float(current_price)
+        else:
+            current_value = cost_basis
     elif asset_type == "fd":
         if manual_value is not None:
             current_value = float(manual_value)
         elif cost_basis <= 1e-9:
             current_value = 0.0
         else:
-            lots = fd_deposit_lots
-            if not lots:
-                start_d = _get(investment, "start_date") or ref_date
-                lots = [(start_d, cost_basis)]
-            current_value = calculate_fd_accrued_value(
-                lots,
-                _get(investment, "interest_rate"),
-                ref_date,
-                _get(investment, "maturity_date"),
-            )
+            mat_d = _get(investment, "maturity_date")
+            if (
+                mat_d is not None
+                and ref_date >= mat_d
+                and _get(investment, "maturity_amount_is_manual")
+                and fd_maturity_amount is not None
+            ):
+                current_value = fd_maturity_amount
+            else:
+                lots = fd_deposit_lots
+                if not lots:
+                    start_d = _get(investment, "start_date") or ref_date
+                    lots = [(start_d, cost_basis)]
+                current_value = calculate_fd_accrued_value(
+                    lots,
+                    _get(investment, "interest_rate"),
+                    ref_date,
+                    mat_d,
+                    _get(investment, "compounding_frequency") or "quarterly",
+                )
     else:
         # LIC and other: manual value, falling back to remaining invested (cost_basis)
         if manual_value is not None:
@@ -346,7 +540,12 @@ def calculate_investment_metrics(
         total_pnl=round(total_pnl, 2),
         return_pct=round(return_pct, 2),
         xirr=xirr_val,
+        xirr_is_approximate=xirr_is_approximate,
         next_premium_due=next_premium_due,
+        next_sip_date=next_sip_date,
+        fd_maturity_amount=fd_maturity_amount,
+        fd_interest_earned=fd_interest_earned,
+        fd_effective_yield=fd_effective_yield,
     )
 
 
@@ -370,6 +569,8 @@ def calculate_portfolio_summary(
 
     upcoming_maturities: list[dict[str, Any]] = []
     upcoming_premiums: list[dict[str, Any]] = []
+    active_sips_count = 0
+    active_sips_monthly_total = 0.0
 
     for inv in investments:
         txs = _get(inv, "transactions", []) or []
@@ -382,10 +583,30 @@ def calculate_portfolio_summary(
         total_unrealised_pnl += metrics.unrealised_pnl
 
         asset_type = _get(inv, "asset_type", "other")
+        if (
+            asset_type == "mutual_fund"
+            and _get(inv, "sip_status") == "active"
+            and (_get(inv, "status", "active") or "active") != "closed"
+        ):
+            sip_amt = float(_get(inv, "sip_amount") or 0.0)
+            if sip_amt > 0:
+                active_sips_count += 1
+                sip_freq = (_get(inv, "sip_frequency") or "monthly").lower()
+                months_per_sip = FREQUENCY_MONTHS.get(sip_freq, 1)
+                active_sips_monthly_total += sip_amt / months_per_sip
+
         if asset_type not in allocation_map:
             allocation_map[asset_type] = {"current_value": 0.0, "total_invested": 0.0}
         allocation_map[asset_type]["current_value"] += metrics.current_value
         allocation_map[asset_type]["total_invested"] += metrics.total_invested
+
+        if not txs and metrics.total_invested > 0:
+            synth_date = (
+                _get(inv, "sip_start_date") or _get(inv, "start_date") or ref_date
+            )
+            all_cash_flows.append((synth_date, -metrics.total_invested))
+            m_key = synth_date.strftime("%Y-%m")
+            monthly_map[m_key] = monthly_map.get(m_key, 0.0) + metrics.total_invested
 
         last_premium_date: Optional[date] = None
         last_premium_amount: Optional[float] = None
@@ -515,6 +736,8 @@ def calculate_portfolio_summary(
             "return_pct": round(return_pct, 2),
             "xirr": portfolio_xirr,
             "investment_count": len(investments),
+            "active_sips_count": active_sips_count,
+            "active_sips_monthly_total": round(active_sips_monthly_total, 2),
         },
         "allocation": allocation,
         "top_gainers": gainers,

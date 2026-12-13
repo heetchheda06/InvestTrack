@@ -404,7 +404,7 @@ export default function LoginFlow({
         <div className="auth-brand-copy">
           <h1>One calm place for every rupee you invest.</h1>
           <p>
-            Track Indian stocks, mutual fund SIPs, gold, FDs, crypto, and LIC policies with XIRR, maturity alerts, and local-first privacy.
+            Track Indian stocks, mutual fund SIPs, fixed deposits, LIC policies, and more with XIRR, maturity alerts, and local-first privacy.
           </p>
         </div>
 

@@ -53,45 +53,38 @@ def seed_database(force: bool = False) -> None:
             name="Parag Parikh Flexi Cap Fund (Direct Growth)",
             asset_type="mutual_fund",
             symbol="PPFCF-DG",
-            platform="Groww",
-            current_price=88.45,
+            platform="PPFAS Mutual Fund",
+            folio_number="10482910/44",
+            invested_amount=90000.0,
+            current_value=101450.0,
+            sip_status="active",
+            sip_amount=15000.0,
+            sip_frequency="monthly",
+            sip_day=5,
+            sip_start_date=today - timedelta(days=180),
             notes="Monthly SIP on 5th of every month",
         )
 
-        # 3. Crypto (currently slightly down for realistic gainer/loser mix)
-        btc = Investment(
-            name="Bitcoin",
-            asset_type="crypto",
-            symbol="BTC",
-            platform="CoinDCX",
-            current_price=7450000.0,
-            notes="Long-term digital gold allocation",
-        )
-
-        # 4. Gold
-        sgb = Investment(
-            name="Sovereign Gold Bond 2023-24",
-            asset_type="gold",
-            symbol="SGBFEB32",
-            platform="HDFC Securities",
-            current_price=7850.0,
-            notes="2.5% annual interest + gold price appreciation",
-        )
-
-        # 5. Fixed Deposit (matures in 38 days so it triggers the 90-day alert)
+        # 3. Fixed Deposit (matures in 38 days so it triggers the 90-day alert)
         fd_start = today - timedelta(days=327)
         fd_maturity = today + timedelta(days=38)
         hdfc_fd = Investment(
             name="HDFC Bank 1-Year FD",
             asset_type="fd",
             platform="HDFC Bank",
+            fd_number="FD-5030091827",
+            principal_amount=200000.0,
             interest_rate=7.25,
+            tenure_value=1,
+            tenure_unit="years",
+            compounding_frequency="quarterly",
             start_date=fd_start,
             maturity_date=fd_maturity,
+            maturity_amount=214899.64,
             notes="Auto-renewal disabled; review before maturity",
         )
 
-        # 6. LIC Policy (last premium 11 months ago, yearly -> due in ~1 month!)
+        # 4. LIC Policy (last premium 11 months ago, yearly -> due in ~1 month!)
         lic_last_prem = today - timedelta(days=335)
         lic = Investment(
             name="LIC Jeevan Labh",
@@ -99,6 +92,7 @@ def seed_database(force: bool = False) -> None:
             platform="LIC of India",
             policy_number="847291045",
             sum_assured=1000000.0,
+            premium_amount=45000.0,
             premium_frequency="yearly",
             start_date=lic_last_prem - timedelta(days=365 * 2),
             maturity_date=today + timedelta(days=365 * 14),
@@ -106,7 +100,7 @@ def seed_database(force: bool = False) -> None:
             notes="20-year endowment policy",
         )
 
-        # 7. Other (PPF)
+        # 5. Other (PPF)
         ppf = Investment(
             name="Public Provident Fund (PPF)",
             asset_type="other",
@@ -118,7 +112,7 @@ def seed_database(force: bool = False) -> None:
             notes="EEE tax-free retirement corpus",
         )
 
-        db.add_all([tcs, hdfc_bank, nifty_bees, ppfas, btc, sgb, hdfc_fd, lic, ppf])
+        db.add_all([tcs, hdfc_bank, nifty_bees, ppfas, hdfc_fd, lic, ppf])
         db.flush()
 
         txs = [
@@ -204,36 +198,6 @@ def seed_database(force: bool = False) -> None:
                 )
                 for i in range(6)
             ],
-            # Bitcoin (bought higher to show a realistic loser)
-            Transaction(
-                investment_id=btc.id,
-                type="buy",
-                date=today - timedelta(days=210),
-                quantity=0.008,
-                price=7950000.0,
-                amount=63600.0,
-                fees=318.0,
-                notes="BTC lump sum",
-            ),
-            # SGB Gold
-            Transaction(
-                investment_id=sgb.id,
-                type="buy",
-                date=today - timedelta(days=500),
-                quantity=10.0,
-                price=6263.0,
-                amount=62630.0,
-                fees=0.0,
-                notes="10 grams SGB",
-            ),
-            Transaction(
-                investment_id=sgb.id,
-                type="interest",
-                date=today - timedelta(days=135),
-                amount=782.88,
-                fees=0.0,
-                notes="Half-yearly 2.5% SGB interest",
-            ),
             # HDFC FD
             Transaction(
                 investment_id=hdfc_fd.id,

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Edit2, Plus, Search, Trash2, Wallet } from "lucide-react";
+import { Edit2, IndianRupee, Pause, Play, Plus, Search, Trash2, Wallet } from "lucide-react";
 import { api } from "../api/client";
 import { AssetAvatar, AssetIcon, AssetTypeBadge } from "../components/AssetBadge";
 import ConfirmModal from "../components/ConfirmModal";
@@ -61,6 +61,9 @@ export default function Investments() {
   const [editing, setEditing] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
+  const [quickAmountInv, setQuickAmountInv] = useState(null);
+  const [quickAmountVal, setQuickAmountVal] = useState("");
+  const [quickAmountSaving, setQuickAmountSaving] = useState(false);
 
   const tabRefs = useRef([]);
 
@@ -158,9 +161,42 @@ export default function Investments() {
     }
   };
 
+  const handleToggleSip = async (inv) => {
+    const nextStatus = inv.sip_status === "active" ? "stopped" : "active";
+    try {
+      await api.updateSipStatus(inv.id, { sip_status: nextStatus });
+      showToast(nextStatus === "stopped" ? "SIP paused / stopped." : "SIP resumed.");
+      window.dispatchEvent(new Event("investtrack:alerts-updated"));
+      loadInvestments();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleSaveQuickAmount = async (e) => {
+    e.preventDefault();
+    if (!quickAmountInv) return;
+    if (quickAmountVal === "" || Number(quickAmountVal) < 0) return;
+    setQuickAmountSaving(true);
+    try {
+      await api.quickUpdateValue(quickAmountInv.id, {
+        current_value: Number(quickAmountVal),
+      });
+      showToast("Current amount updated.");
+      setQuickAmountInv(null);
+      window.dispatchEvent(new Event("investtrack:alerts-updated"));
+      loadInvestments();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setQuickAmountSaving(false);
+    }
+  };
+
   const activeTabObj = TABS.find((t) => t.value === activeTab) || TABS[0];
   const activeTabLabel = activeTabObj.label || "Investment";
   const isUnitTab = UNIT_BASED_TYPES.has(activeTab);
+  const isMfTab = activeTab === "mutual_fund";
   const isFdTab = activeTab === "fd";
   const isLicTab = activeTab === "lic";
 
@@ -386,11 +422,21 @@ export default function Investments() {
                       </>
                     )}
 
+                    {isMfTab && (
+                      <>
+                        <th>SIP Status</th>
+                        <th className="text-right">SIP Amount</th>
+                        <th>Next SIP Date</th>
+                      </>
+                    )}
+
                     {isFdTab && (
                       <>
-                        <th className="text-right">Interest Rate</th>
-                        <th>Start Date</th>
+                        <th className="text-right">Principal</th>
+                        <th className="text-right">Rate</th>
+                        <th>Period</th>
                         <th>Maturity Date</th>
+                        <th className="text-right">Maturity Amount</th>
                         <th className="text-right">Days Left</th>
                       </>
                     )}
@@ -404,7 +450,7 @@ export default function Investments() {
                       </>
                     )}
 
-                    {!isUnitTab && !isFdTab && !isLicTab && (
+                    {!isUnitTab && !isMfTab && !isFdTab && !isLicTab && (
                       <th
                         onClick={() => handleSort("asset_type")}
                         style={{ cursor: "pointer" }}
@@ -413,29 +459,33 @@ export default function Investments() {
                       </th>
                     )}
 
-                    <th
-                      className="text-right"
-                      onClick={() => handleSort("total_invested")}
-                      style={{ cursor: "pointer" }}
-                    >
-                      Invested
-                    </th>
-                    <th
-                      className="text-right"
-                      onClick={() => handleSort("current_value")}
-                      style={{ cursor: "pointer" }}
-                    >
-                      Current Value
-                    </th>
-                    <th
-                      className="text-right"
-                      onClick={() => handleSort("total_pnl")}
-                      style={{ cursor: "pointer" }}
-                    >
-                      Total P&amp;L
-                    </th>
+                    {!isFdTab && (
+                      <>
+                        <th
+                          className="text-right"
+                          onClick={() => handleSort("total_invested")}
+                          style={{ cursor: "pointer" }}
+                        >
+                          Invested
+                        </th>
+                        <th
+                          className="text-right"
+                          onClick={() => handleSort("current_value")}
+                          style={{ cursor: "pointer" }}
+                        >
+                          Current Value
+                        </th>
+                        <th
+                          className="text-right"
+                          onClick={() => handleSort("total_pnl")}
+                          style={{ cursor: "pointer" }}
+                        >
+                          Total P&amp;L
+                        </th>
+                      </>
+                    )}
 
-                    {!isUnitTab && !isFdTab && !isLicTab && (
+                    {!isUnitTab && !isMfTab && !isFdTab && !isLicTab && (
                       <th
                         className="text-right"
                         onClick={() => handleSort("return_pct")}
@@ -490,18 +540,53 @@ export default function Investments() {
                           </>
                         )}
 
+                        {isMfTab && (
+                          <>
+                            <td data-label="SIP Status">
+                              {inv.sip_status === "active" ? (
+                                <span className="badge badge-gain">SIP Active</span>
+                              ) : inv.sip_status === "stopped" ? (
+                                <span className="badge badge-neutral">SIP Stopped</span>
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
+                            </td>
+                            <td className="text-right" data-label="SIP Amount">
+                              {inv.sip_amount ? formatINR(inv.sip_amount) : "—"}
+                            </td>
+                            <td data-label="Next SIP Date">
+                              {inv.sip_status === "active"
+                                ? formatDate(m.next_sip_date)
+                                : "—"}
+                            </td>
+                          </>
+                        )}
+
                         {isFdTab && (
                           <>
-                            <td className="text-right" data-label="Interest Rate">
+                            <td className="text-right" data-label="Principal">
+                              {formatINR(inv.principal_amount ?? m.total_invested)}
+                            </td>
+                            <td className="text-right" data-label="Rate">
                               {inv.interest_rate !== null
                                 ? `${inv.interest_rate}%`
                                 : "—"}
                             </td>
-                            <td data-label="Start Date">
-                              {formatDate(inv.start_date)}
+                            <td data-label="Period" style={{ textTransform: "capitalize" }}>
+                              {inv.tenure_value
+                                ? `${inv.tenure_value} ${inv.tenure_unit || "years"}`
+                                : "—"}
                             </td>
                             <td data-label="Maturity Date">
                               {formatDate(inv.maturity_date)}
+                            </td>
+                            <td className="text-right" data-label="Maturity Amount" style={{ fontWeight: 700 }}>
+                              <div>{formatINR(m.fd_maturity_amount ?? inv.maturity_amount)}</div>
+                              {inv.maturity_amount_is_manual && (
+                                <span className="badge badge-neutral" style={{ fontSize: "0.68rem" }}>
+                                  Manually set
+                                </span>
+                              )}
                             </td>
                             <td className="text-right" data-label="Days Left">
                               <span className="badge badge-neutral">
@@ -530,36 +615,40 @@ export default function Investments() {
                           </>
                         )}
 
-                        {!isUnitTab && !isFdTab && !isLicTab && (
+                        {!isUnitTab && !isMfTab && !isFdTab && !isLicTab && (
                           <td data-label="Type">
                             <AssetTypeBadge assetType={inv.asset_type} />
                           </td>
                         )}
 
-                        <td className="text-right" data-label="Invested">
-                          {formatINR(m.total_invested)}
-                        </td>
-                        <td
-                          className="text-right"
-                          data-label="Current Value"
-                          style={{ fontWeight: 700 }}
-                        >
-                          {formatINR(m.current_value)}
-                        </td>
-                        <td
-                          className={`text-right ${pnlClass(m.total_pnl)}`}
-                          data-label="Total P&L"
-                          style={{ fontWeight: 600 }}
-                        >
-                          <div>{formatSignedINR(m.total_pnl)}</div>
-                          {(isUnitTab || isFdTab || isLicTab) && (
-                            <div style={{ fontSize: "0.75rem" }}>
-                              {formatTrendPct(m.return_pct)}
-                            </div>
-                          )}
-                        </td>
+                        {!isFdTab && (
+                          <>
+                            <td className="text-right" data-label="Invested">
+                              {formatINR(m.total_invested)}
+                            </td>
+                            <td
+                              className="text-right"
+                              data-label="Current Value"
+                              style={{ fontWeight: 700 }}
+                            >
+                              {formatINR(m.current_value)}
+                            </td>
+                            <td
+                              className={`text-right ${pnlClass(m.total_pnl)}`}
+                              data-label="Total P&L"
+                              style={{ fontWeight: 600 }}
+                            >
+                              <div>{formatSignedINR(m.total_pnl)}</div>
+                              {(isUnitTab || isMfTab || isLicTab) && (
+                                <div style={{ fontSize: "0.75rem" }}>
+                                  {formatTrendPct(m.return_pct)}
+                                </div>
+                              )}
+                            </td>
+                          </>
+                        )}
 
-                        {!isUnitTab && !isFdTab && !isLicTab && (
+                        {!isUnitTab && !isMfTab && !isFdTab && !isLicTab && (
                           <td className="text-right" data-label="Return %">
                             <span
                               className={`badge ${
@@ -581,8 +670,11 @@ export default function Investments() {
                               m.xirr !== null ? pnlClass(m.xirr) : "text-muted"
                             }`}
                             data-label="XIRR"
+                            title={m.xirr_is_approximate ? "Approximate XIRR (no transaction history)" : undefined}
                           >
-                            {m.xirr !== null ? formatSignedPct(m.xirr) : "—"}
+                            {m.xirr !== null
+                              ? `${m.xirr_is_approximate ? "~" : ""}${formatSignedPct(m.xirr)}`
+                              : "—"}
                           </td>
                         )}
 
@@ -606,6 +698,29 @@ export default function Investments() {
                           data-label="Actions"
                           onClick={(e) => e.stopPropagation()}
                         >
+                          {inv.asset_type === "mutual_fund" && (
+                            <>
+                              <button
+                                className="btn btn-ghost btn-sm"
+                                title="Update current amount"
+                                onClick={() => {
+                                  setQuickAmountInv(inv);
+                                  setQuickAmountVal(String(m.current_value ?? ""));
+                                }}
+                              >
+                                <IndianRupee size={14} />
+                              </button>
+                              {(inv.sip_status === "active" || inv.sip_status === "stopped") && (
+                                <button
+                                  className="btn btn-ghost btn-sm"
+                                  title={inv.sip_status === "active" ? "Pause / Stop SIP" : "Resume SIP"}
+                                  onClick={() => handleToggleSip(inv)}
+                                >
+                                  {inv.sip_status === "active" ? <Pause size={14} /> : <Play size={14} />}
+                                </button>
+                              )}
+                            </>
+                          )}
                           <button
                             className="btn btn-ghost btn-sm"
                             title="Edit"
@@ -658,6 +773,50 @@ export default function Investments() {
         onConfirm={confirmDelete}
         onCancel={() => setDeleting(null)}
       />
+
+      {quickAmountInv && (
+        <div className="modal-backdrop" onClick={() => setQuickAmountInv(null)}>
+          <div className="modal-panel" style={{ maxWidth: 400 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 className="modal-title">Update Current Amount</h3>
+            </div>
+            <form onSubmit={handleSaveQuickAmount}>
+              <p className="text-muted" style={{ fontSize: "0.88rem", marginBottom: "0.75rem" }}>
+                {quickAmountInv.name}
+              </p>
+              <div className="form-group">
+                <label className="form-label">Current Value (₹) *</label>
+                <input
+                  className="input"
+                  type="number"
+                  step="any"
+                  min="0"
+                  required
+                  value={quickAmountVal}
+                  onChange={(e) => setQuickAmountVal(e.target.value)}
+                  autoFocus
+                />
+              </div>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setQuickAmountInv(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={quickAmountSaving}
+                >
+                  {quickAmountSaving ? "Saving..." : "Save"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

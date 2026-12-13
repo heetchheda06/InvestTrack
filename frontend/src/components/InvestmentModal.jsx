@@ -1,13 +1,25 @@
-import { useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, X } from "lucide-react";
 import { api } from "../api/client";
 import {
   ASSET_TYPES,
+  FD_COMPOUNDING_OPTIONS,
   PREMIUM_FREQUENCIES,
-  UNIT_BASED_TYPES,
+  SIP_STATUS_OPTIONS,
+  TENURE_UNITS,
+  computeFdMaturityClient,
+  formatDate,
+  formatINR,
+  formatSignedINR,
+  formatSignedPct,
+  pnlClass,
 } from "../utils/format";
 import { useToast } from "./ToastContext";
 import { useScene } from "../context/SceneContext";
+
+function todayISO() {
+  return new Date().toISOString().slice(0, 10);
+}
 
 const EMPTY_FORM = {
   name: "",
@@ -17,8 +29,33 @@ const EMPTY_FORM = {
   current_price: "",
   current_value: "",
   interest_rate: "",
-  start_date: "",
+  start_date: todayISO(),
   maturity_date: "",
+  // Stock opening buy
+  stock_quantity: "",
+  stock_avg_price: "",
+  stock_purchase_date: todayISO(),
+  // Mutual fund fields
+  folio_number: "",
+  invested_amount: "",
+  sip_status: "active",
+  sip_amount: "",
+  sip_frequency: "monthly",
+  sip_day: "5",
+  sip_start_date: todayISO(),
+  sip_end_date: "",
+  sip_stop_date: "",
+  units_held_manual: "",
+  // FD fields
+  fd_number: "",
+  principal_amount: "",
+  tenure_value: "1",
+  tenure_unit: "years",
+  compounding_frequency: "quarterly",
+  maturity_amount: "",
+  maturity_amount_is_manual: false,
+  tds_note: "",
+  // LIC fields
   policy_number: "",
   sum_assured: "",
   premium_amount: "",
@@ -45,22 +82,53 @@ export default function InvestmentModal({
   const [errors, setErrors] = useState({});
   const [submitError, setSubmitError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [matDateTouched, setMatDateTouched] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setErrors({});
     setSubmitError("");
+    setMatDateTouched(Boolean(initial?.maturity_date));
     if (initial) {
       setForm({
+        ...EMPTY_FORM,
         name: initial.name || "",
         asset_type: initial.asset_type || "stock_etf",
         symbol: initial.symbol || "",
         platform: initial.platform || "",
         current_price: initial.current_price ?? "",
-        current_value: initial.current_value ?? "",
+        current_value:
+          initial.current_value ??
+          (initial.asset_type === "mutual_fund"
+            ? initial.metrics?.current_value ?? ""
+            : ""),
         interest_rate: initial.interest_rate ?? "",
-        start_date: initial.start_date || "",
+        start_date: initial.start_date || todayISO(),
         maturity_date: initial.maturity_date || "",
+        folio_number: initial.folio_number || "",
+        invested_amount:
+          initial.invested_amount ??
+          (initial.asset_type === "mutual_fund"
+            ? initial.metrics?.total_invested ?? ""
+            : ""),
+        sip_status: initial.sip_status || "none",
+        sip_amount: initial.sip_amount ?? "",
+        sip_frequency: initial.sip_frequency || "monthly",
+        sip_day: initial.sip_day ?? "5",
+        sip_start_date: initial.sip_start_date || "",
+        sip_end_date: initial.sip_end_date || "",
+        sip_stop_date: initial.sip_stop_date || "",
+        units_held_manual: initial.units_held_manual ?? "",
+        fd_number: initial.fd_number || "",
+        principal_amount:
+          initial.principal_amount ??
+          (initial.asset_type === "fd" ? initial.metrics?.total_invested ?? "" : ""),
+        tenure_value: initial.tenure_value ?? "1",
+        tenure_unit: initial.tenure_unit || "years",
+        compounding_frequency: initial.compounding_frequency || "quarterly",
+        maturity_amount: initial.maturity_amount ?? "",
+        maturity_amount_is_manual: Boolean(initial.maturity_amount_is_manual),
+        tds_note: initial.tds_note || "",
         policy_number: initial.policy_number || "",
         sum_assured: initial.sum_assured ?? "",
         premium_amount: initial.premium_amount ?? "",
@@ -72,16 +140,47 @@ export default function InvestmentModal({
       setForm({
         ...EMPTY_FORM,
         asset_type: defaultAssetType || "stock_etf",
+        start_date: todayISO(),
+        stock_purchase_date: todayISO(),
+        sip_start_date: todayISO(),
       });
     }
   }, [open, initial, defaultAssetType]);
 
-  if (!open) return null;
-
-  const isUnitBased = UNIT_BASED_TYPES.has(form.asset_type);
+  const isStock = form.asset_type === "stock_etf";
+  const isMF = form.asset_type === "mutual_fund";
   const isFD = form.asset_type === "fd";
   const isLIC = form.asset_type === "lic";
   const isOther = form.asset_type === "other";
+
+  const fdCalc = useMemo(() => {
+    if (!isFD) return null;
+    return computeFdMaturityClient({
+      principal: form.principal_amount,
+      rate: form.interest_rate,
+      tenureValue: form.tenure_value,
+      tenureUnit: form.tenure_unit,
+      startDate: form.start_date,
+      compounding: form.compounding_frequency || "quarterly",
+    });
+  }, [
+    isFD,
+    form.principal_amount,
+    form.interest_rate,
+    form.tenure_value,
+    form.tenure_unit,
+    form.start_date,
+    form.compounding_frequency,
+  ]);
+
+  useEffect(() => {
+    if (!open || !isFD || matDateTouched) return;
+    if (fdCalc?.maturityDate) {
+      setForm((prev) => ({ ...prev, maturity_date: fdCalc.maturityDate }));
+    }
+  }, [open, isFD, matDateTouched, fdCalc?.maturityDate]);
+
+  if (!open) return null;
 
   const handleChange = (field, value) => {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -90,22 +189,72 @@ export default function InvestmentModal({
     }
   };
 
+  // Stock live preview
+  const stockQty = Number(form.stock_quantity || 0);
+  const stockAvg = Number(form.stock_avg_price || 0);
+  const stockCurr = Number(form.current_price || 0);
+  const stockInvested = stockQty * stockAvg;
+  const stockValue = stockQty * stockCurr;
+  const stockPnl = stockValue - stockInvested;
+  const stockReturnPct = stockInvested > 0 ? (stockPnl / stockInvested) * 100 : 0;
+
+  // MF live preview
+  const mfInvested = Number(form.invested_amount || 0);
+  const mfCurrent = Number(form.current_value || 0);
+  const mfPnl = mfCurrent - mfInvested;
+  const mfReturnPct = mfInvested > 0 ? (mfPnl / mfInvested) * 100 : 0;
+
   const validate = () => {
     const next = {};
     if (!form.name.trim()) {
-      next.name = "Name is required.";
+      next.name = isMF ? "Fund Name is required." : "Name is required.";
+    }
+    if (isStock && !initial) {
+      if (form.stock_quantity !== "" && Number(form.stock_quantity) <= 0) {
+        next.stock_quantity = "Quantity must be greater than 0.";
+      }
+      if (form.stock_avg_price !== "" && Number(form.stock_avg_price) < 0) {
+        next.stock_avg_price = "Average price cannot be negative.";
+      }
     }
     if (form.current_price !== "" && Number(form.current_price) < 0) {
       next.current_price = "Price cannot be negative.";
     }
-    if (form.current_value !== "" && Number(form.current_value) < 0) {
-      next.current_value = "Value cannot be negative.";
+    if (isMF) {
+      if (form.invested_amount === "" || Number(form.invested_amount) < 0) {
+        next.invested_amount = "Total Invested Amount (₹) is required.";
+      }
+      if (form.current_value === "" || Number(form.current_value) < 0) {
+        next.current_value = "Current Amount (₹) is required.";
+      }
+      if (form.sip_status === "active") {
+        if (form.sip_amount === "" || Number(form.sip_amount) <= 0) {
+          next.sip_amount = "SIP Amount > 0 is required for an active SIP.";
+        }
+        if (form.sip_day !== "" && (Number(form.sip_day) < 1 || Number(form.sip_day) > 31)) {
+          next.sip_day = "SIP Date must be between 1 and 31.";
+        }
+      }
+      if (form.sip_start_date && form.sip_end_date && form.sip_end_date < form.sip_start_date) {
+        next.sip_end_date = "SIP end date cannot be earlier than start date.";
+      }
     }
-    if (
-      form.interest_rate !== "" &&
-      (Number(form.interest_rate) < 0 || Number(form.interest_rate) > 100)
-    ) {
-      next.interest_rate = "Interest rate must be between 0 and 100.";
+    if (isFD) {
+      if (form.principal_amount === "" || Number(form.principal_amount) <= 0) {
+        next.principal_amount = "Principal Amount > 0 is required.";
+      }
+      if (form.interest_rate === "" || Number(form.interest_rate) < 0 || Number(form.interest_rate) > 100) {
+        next.interest_rate = "Interest rate must be between 0 and 100.";
+      }
+      if (form.tenure_value === "" || Number(form.tenure_value) <= 0) {
+        next.tenure_value = "Period must be greater than 0.";
+      }
+      if (!form.start_date) {
+        next.start_date = "Start Date is required.";
+      }
+    }
+    if (!isFD && form.current_value !== "" && Number(form.current_value) < 0) {
+      next.current_value = "Value cannot be negative.";
     }
     if (form.sum_assured !== "" && Number(form.sum_assured) < 0) {
       next.sum_assured = "Sum assured cannot be negative.";
@@ -128,13 +277,47 @@ export default function InvestmentModal({
     const payload = {
       name: form.name.trim(),
       asset_type: form.asset_type,
-      symbol: form.symbol.trim() || null,
+      symbol: isStock || isMF ? form.symbol.trim() || null : null,
       platform: form.platform.trim() || null,
-      current_price: isUnitBased ? toNumOrNull(form.current_price) : null,
-      current_value: !isUnitBased ? toNumOrNull(form.current_value) : null,
+      current_price: isStock || isMF ? toNumOrNull(form.current_price) : null,
+      current_value:
+        isMF || isLIC || isOther ? toNumOrNull(form.current_value) : null,
       interest_rate: isFD || isOther ? toNumOrNull(form.interest_rate) : null,
-      start_date: isFD || isLIC || isOther ? form.start_date || null : null,
+      start_date:
+        isFD || isLIC || isOther
+          ? form.start_date || null
+          : isStock && !initial
+          ? form.stock_purchase_date || null
+          : null,
       maturity_date: form.maturity_date || null,
+      // MF fields
+      folio_number: isMF ? form.folio_number.trim() || null : null,
+      invested_amount: isMF ? toNumOrNull(form.invested_amount) : null,
+      sip_status: isMF ? form.sip_status : null,
+      sip_amount:
+        isMF && (form.sip_status === "active" || form.sip_status === "stopped")
+          ? toNumOrNull(form.sip_amount)
+          : null,
+      sip_frequency: isMF && form.sip_status === "active" ? form.sip_frequency || "monthly" : null,
+      sip_day: isMF && form.sip_status === "active" ? toNumOrNull(form.sip_day) : null,
+      sip_start_date: isMF && form.sip_status === "active" ? form.sip_start_date || null : null,
+      sip_end_date: isMF && form.sip_status === "active" ? form.sip_end_date || null : null,
+      sip_stop_date: isMF && form.sip_status === "stopped" ? form.sip_stop_date || null : null,
+      units_held_manual: isMF ? toNumOrNull(form.units_held_manual) : null,
+      // FD fields
+      fd_number: isFD ? form.fd_number.trim() || null : null,
+      principal_amount: isFD ? toNumOrNull(form.principal_amount) : null,
+      tenure_value: isFD ? toNumOrNull(form.tenure_value) : null,
+      tenure_unit: isFD ? form.tenure_unit : null,
+      compounding_frequency: isFD ? form.compounding_frequency : null,
+      maturity_amount: isFD
+        ? form.maturity_amount_is_manual
+          ? toNumOrNull(form.maturity_amount)
+          : fdCalc?.maturityAmount ?? null
+        : null,
+      maturity_amount_is_manual: isFD ? Boolean(form.maturity_amount_is_manual) : false,
+      tds_note: isFD ? form.tds_note.trim() || null : null,
+      // LIC fields
       policy_number: isLIC ? form.policy_number.trim() || null : null,
       sum_assured: isLIC ? toNumOrNull(form.sum_assured) : null,
       premium_amount: isLIC ? toNumOrNull(form.premium_amount) : null,
@@ -148,6 +331,41 @@ export default function InvestmentModal({
       const saved = initial
         ? await api.updateInvestment(initial.id, payload)
         : await api.createInvestment(payload);
+
+      // Create opening transaction on add so Dashboard monthly chart & history stay consistent
+      if (!initial) {
+        if (isStock && Number(form.stock_quantity) > 0 && form.stock_avg_price !== "") {
+          await api.createTransaction({
+            investment_id: saved.id,
+            type: "buy",
+            date: form.stock_purchase_date || todayISO(),
+            quantity: Number(form.stock_quantity),
+            price: Number(form.stock_avg_price),
+            amount: Math.round(Number(form.stock_quantity) * Number(form.stock_avg_price) * 100) / 100,
+            fees: 0,
+            notes: "Opening position",
+          });
+        } else if (isMF && Number(form.invested_amount) > 0) {
+          await api.createTransaction({
+            investment_id: saved.id,
+            type: form.sip_status === "none" ? "buy" : "sip",
+            date: form.sip_start_date || todayISO(),
+            amount: Number(form.invested_amount),
+            fees: 0,
+            notes: form.sip_status === "none" ? "Initial lump sum" : "Total invested at setup",
+          });
+        } else if (isFD && Number(form.principal_amount) > 0) {
+          await api.createTransaction({
+            investment_id: saved.id,
+            type: "deposit",
+            date: form.start_date || todayISO(),
+            amount: Number(form.principal_amount),
+            fees: 0,
+            notes: `FD deposit @ ${form.interest_rate}%`,
+          });
+        }
+      }
+
       showToast(initial ? "Investment updated." : "Investment added.");
       if (!initial) celebrate("coin");
       onSaved(saved);
@@ -190,65 +408,588 @@ export default function InvestmentModal({
             </div>
 
             <div className="form-group">
-              <label className="form-label">Name *</label>
+              <label className="form-label">
+                {isMF ? "Fund Name *" : "Name *"}
+              </label>
               <input
                 className="input"
-                placeholder="e.g. Tata Consultancy Services"
+                placeholder={
+                  isMF
+                    ? "e.g. Parag Parikh Flexi Cap Fund"
+                    : isFD
+                    ? "e.g. HDFC Bank 1-Year FD"
+                    : "e.g. Tata Consultancy Services"
+                }
                 value={form.name}
                 onChange={(e) => handleChange("name", e.target.value)}
               />
               {errors.name && <span className="form-error">{errors.name}</span>}
             </div>
 
-            <div className="form-group">
-              <label className="form-label">Symbol / Code</label>
-              <input
-                className="input"
-                placeholder="e.g. TCS.NS, BTC, SGB"
-                value={form.symbol}
-                onChange={(e) => handleChange("symbol", e.target.value)}
-              />
-            </div>
+            {(isStock || isMF) && (
+              <div className="form-group">
+                <label className="form-label">Symbol / Code</label>
+                <input
+                  className="input"
+                  placeholder={isMF ? "e.g. PPFCF-DG" : "e.g. TCS.NS"}
+                  value={form.symbol}
+                  onChange={(e) => handleChange("symbol", e.target.value)}
+                />
+              </div>
+            )}
 
             <div className="form-group">
               <label className="form-label">
-                {isFD ? "Bank / Institution" : isLIC ? "Insurer" : "Broker / Platform"}
+                {isFD
+                  ? "Bank / Institution"
+                  : isLIC
+                  ? "Insurer"
+                  : isMF
+                  ? "AMC / Platform"
+                  : "Broker / Platform"}
               </label>
               <input
                 className="input"
                 placeholder={
-                  isFD ? "e.g. HDFC Bank" : isLIC ? "e.g. LIC of India" : "e.g. Zerodha / Groww"
+                  isFD
+                    ? "e.g. HDFC Bank"
+                    : isLIC
+                    ? "e.g. LIC of India"
+                    : isMF
+                    ? "e.g. Groww / Zerodha Coin / PPFAS"
+                    : "e.g. Zerodha Kite"
                 }
                 value={form.platform}
                 onChange={(e) => handleChange("platform", e.target.value)}
               />
             </div>
 
-            {isUnitBased && (
-              <div className="form-group">
-                <label className="form-label">
-                  {form.asset_type === "mutual_fund"
-                    ? "Current NAV (₹)"
-                    : form.asset_type === "gold"
-                    ? "Current Price / gram (₹)"
-                    : "Current Price (₹)"}
-                </label>
-                <input
-                  className="input"
-                  type="number"
-                  step="any"
-                  min="0"
-                  placeholder="0.00"
-                  value={form.current_price}
-                  onChange={(e) => handleChange("current_price", e.target.value)}
-                />
-                {errors.current_price && (
-                  <span className="form-error">{errors.current_price}</span>
+            {/* STOCKS & ETFs */}
+            {isStock && (
+              <>
+                <div className="form-group">
+                  <label className="form-label">Current Price (₹)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="0.00"
+                    value={form.current_price}
+                    onChange={(e) => handleChange("current_price", e.target.value)}
+                  />
+                  {errors.current_price && (
+                    <span className="form-error">{errors.current_price}</span>
+                  )}
+                </div>
+
+                {!initial && (
+                  <>
+                    <div className="form-group">
+                      <label className="form-label">Quantity</label>
+                      <input
+                        className="input"
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder="e.g. 25"
+                        value={form.stock_quantity}
+                        onChange={(e) => handleChange("stock_quantity", e.target.value)}
+                      />
+                      {errors.stock_quantity && (
+                        <span className="form-error">{errors.stock_quantity}</span>
+                      )}
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Average Buy Price (₹)</label>
+                      <input
+                        className="input"
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder="0.00"
+                        value={form.stock_avg_price}
+                        onChange={(e) => handleChange("stock_avg_price", e.target.value)}
+                      />
+                      {errors.stock_avg_price && (
+                        <span className="form-error">{errors.stock_avg_price}</span>
+                      )}
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Purchase Date</label>
+                      <input
+                        className="input"
+                        type="date"
+                        value={form.stock_purchase_date}
+                        onChange={(e) => handleChange("stock_purchase_date", e.target.value)}
+                      />
+                    </div>
+                    {stockQty > 0 && (
+                      <div
+                        className="form-group full"
+                        style={{
+                          padding: "0.85rem 1rem",
+                          borderRadius: "var(--radius-sm)",
+                          background: "var(--surface-2)",
+                          border: "1px solid var(--border)",
+                        }}
+                      >
+                        <div style={{ fontSize: "0.75rem", fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)", marginBottom: "0.4rem" }}>
+                          Live Preview
+                        </div>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", fontSize: "0.9rem" }}>
+                          <span>Invested: <strong className="tabular-nums">{formatINR(stockInvested)}</strong></span>
+                          <span>Current Value: <strong className="tabular-nums">{formatINR(stockValue)}</strong></span>
+                          <span className={pnlClass(stockPnl)}>
+                            P&amp;L: <strong className="tabular-nums">{formatSignedINR(stockPnl)}</strong> ({formatSignedPct(stockReturnPct)})
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
-              </div>
+              </>
             )}
 
-            {(isFD || isOther) && (
+            {/* MUTUAL FUNDS */}
+            {isMF && (
+              <>
+                <div className="form-group">
+                  <label className="form-label">Folio Number (optional)</label>
+                  <input
+                    className="input"
+                    placeholder="e.g. 10482910/44"
+                    value={form.folio_number}
+                    onChange={(e) => handleChange("folio_number", e.target.value)}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Total Invested Amount (₹) *</label>
+                  <input
+                    className="input"
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="e.g. 90000"
+                    value={form.invested_amount}
+                    onChange={(e) => handleChange("invested_amount", e.target.value)}
+                  />
+                  {errors.invested_amount && (
+                    <span className="form-error">{errors.invested_amount}</span>
+                  )}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Current Amount / Value (₹) *</label>
+                  <input
+                    className="input"
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="e.g. 101450"
+                    value={form.current_value}
+                    onChange={(e) => handleChange("current_value", e.target.value)}
+                  />
+                  {errors.current_value && (
+                    <span className="form-error">{errors.current_value}</span>
+                  )}
+                </div>
+
+                <div className="form-group full">
+                  <label className="form-label">SIP Status *</label>
+                  <div className="segmented-control" role="radiogroup" aria-label="SIP Status">
+                    {SIP_STATUS_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`segmented-btn ${form.sip_status === opt.value ? "active" : ""}`}
+                        onClick={() => handleChange("sip_status", opt.value)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {form.sip_status === "active" && (
+                  <>
+                    <div className="form-group">
+                      <label className="form-label">SIP Amount (₹) *</label>
+                      <input
+                        className="input"
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder="e.g. 15000"
+                        value={form.sip_amount}
+                        onChange={(e) => handleChange("sip_amount", e.target.value)}
+                      />
+                      {errors.sip_amount && (
+                        <span className="form-error">{errors.sip_amount}</span>
+                      )}
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">SIP Frequency</label>
+                      <select
+                        className="select"
+                        value={form.sip_frequency}
+                        onChange={(e) => handleChange("sip_frequency", e.target.value)}
+                      >
+                        {PREMIUM_FREQUENCIES.filter((f) => f.value !== "single").map((f) => (
+                          <option key={f.value} value={f.value}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">SIP Date (Day of Month)</label>
+                      <input
+                        className="input"
+                        type="number"
+                        min="1"
+                        max="31"
+                        placeholder="e.g. 5"
+                        value={form.sip_day}
+                        onChange={(e) => handleChange("sip_day", e.target.value)}
+                      />
+                      {errors.sip_day && <span className="form-error">{errors.sip_day}</span>}
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">SIP Start Date</label>
+                      <input
+                        className="input"
+                        type="date"
+                        value={form.sip_start_date}
+                        onChange={(e) => handleChange("sip_start_date", e.target.value)}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">SIP End Date (optional)</label>
+                      <input
+                        className="input"
+                        type="date"
+                        value={form.sip_end_date}
+                        onChange={(e) => handleChange("sip_end_date", e.target.value)}
+                      />
+                      {errors.sip_end_date && (
+                        <span className="form-error">{errors.sip_end_date}</span>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {form.sip_status === "stopped" && (
+                  <>
+                    <div className="form-group">
+                      <label className="form-label">Stop Date (optional)</label>
+                      <input
+                        className="input"
+                        type="date"
+                        value={form.sip_stop_date}
+                        onChange={(e) => handleChange("sip_stop_date", e.target.value)}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Last SIP Amount (₹)</label>
+                      <input
+                        className="input"
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder="e.g. 10000"
+                        value={form.sip_amount}
+                        onChange={(e) => handleChange("sip_amount", e.target.value)}
+                      />
+                    </div>
+                  </>
+                )}
+
+                <div className="form-group">
+                  <label className="form-label">Units Held (optional)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="Optional"
+                    value={form.units_held_manual}
+                    onChange={(e) => handleChange("units_held_manual", e.target.value)}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Current NAV (₹, optional)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="Optional"
+                    value={form.current_price}
+                    onChange={(e) => handleChange("current_price", e.target.value)}
+                  />
+                </div>
+
+                {(form.invested_amount !== "" || form.current_value !== "") && (
+                  <div
+                    className="form-group full"
+                    style={{
+                      padding: "0.85rem 1rem",
+                      borderRadius: "var(--radius-sm)",
+                      background: "var(--surface-2)",
+                      border: "1px solid var(--border)",
+                    }}
+                  >
+                    <div style={{ fontSize: "0.75rem", fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)", marginBottom: "0.4rem" }}>
+                      Live Preview
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", fontSize: "0.95rem" }}>
+                      <span className={pnlClass(mfPnl)}>
+                        Gain / Loss: <strong className="tabular-nums">{formatSignedINR(mfPnl)}</strong>
+                      </span>
+                      <span className={pnlClass(mfReturnPct)}>
+                        Return: <strong className="tabular-nums">{formatSignedPct(mfReturnPct)}</strong>
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* FIXED DEPOSITS */}
+            {isFD && (
+              <>
+                <div className="form-group">
+                  <label className="form-label">FD Number (optional)</label>
+                  <input
+                    className="input"
+                    placeholder="e.g. FD-5030091827"
+                    value={form.fd_number}
+                    onChange={(e) => handleChange("fd_number", e.target.value)}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Principal Amount (₹) *</label>
+                  <input
+                    className="input"
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="e.g. 200000"
+                    value={form.principal_amount}
+                    onChange={(e) => handleChange("principal_amount", e.target.value)}
+                  />
+                  {errors.principal_amount && (
+                    <span className="form-error">{errors.principal_amount}</span>
+                  )}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Interest Rate (% p.a.) *</label>
+                  <input
+                    className="input"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="100"
+                    placeholder="e.g. 7.0"
+                    value={form.interest_rate}
+                    onChange={(e) => handleChange("interest_rate", e.target.value)}
+                  />
+                  {errors.interest_rate && (
+                    <span className="form-error">{errors.interest_rate}</span>
+                  )}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Period (Tenure) *</label>
+                  <div style={{ display: "flex", gap: "0.5rem" }}>
+                    <input
+                      className="input"
+                      type="number"
+                      min="1"
+                      step="1"
+                      style={{ flex: 1 }}
+                      value={form.tenure_value}
+                      onChange={(e) => {
+                        setMatDateTouched(false);
+                        handleChange("tenure_value", e.target.value);
+                      }}
+                    />
+                    <select
+                      className="select"
+                      style={{ width: 120 }}
+                      value={form.tenure_unit}
+                      onChange={(e) => {
+                        setMatDateTouched(false);
+                        handleChange("tenure_unit", e.target.value);
+                      }}
+                    >
+                      {TENURE_UNITS.map((u) => (
+                        <option key={u.value} value={u.value}>
+                          {u.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {errors.tenure_value && (
+                    <span className="form-error">{errors.tenure_value}</span>
+                  )}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Start Date *</label>
+                  <input
+                    className="input"
+                    type="date"
+                    value={form.start_date}
+                    onChange={(e) => {
+                      setMatDateTouched(false);
+                      handleChange("start_date", e.target.value);
+                    }}
+                  />
+                  {errors.start_date && (
+                    <span className="form-error">{errors.start_date}</span>
+                  )}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Compounding</label>
+                  <select
+                    className="select"
+                    value={form.compounding_frequency}
+                    onChange={(e) => handleChange("compounding_frequency", e.target.value)}
+                  >
+                    {FD_COMPOUNDING_OPTIONS.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Maturity Date</label>
+                  <input
+                    className="input"
+                    type="date"
+                    value={form.maturity_date}
+                    onChange={(e) => {
+                      setMatDateTouched(true);
+                      handleChange("maturity_date", e.target.value);
+                    }}
+                  />
+                  {errors.maturity_date && (
+                    <span className="form-error">{errors.maturity_date}</span>
+                  )}
+                </div>
+
+                {/* FD Result Card */}
+                {fdCalc?.maturityAmount !== null && (
+                  <div
+                    className="form-group full"
+                    style={{
+                      padding: "1rem",
+                      borderRadius: "var(--radius-sm)",
+                      background: "var(--surface-2)",
+                      border: "1px solid var(--border)",
+                      display: "grid",
+                      gap: "0.75rem",
+                    }}
+                  >
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "0.75rem" }}>
+                      <div>
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>Maturity Date</div>
+                        <div style={{ fontWeight: 700 }}>{formatDate(form.maturity_date || fdCalc.maturityDate)}</div>
+                      </div>
+                      <div>
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>Interest Earned</div>
+                        <div className="text-gain tabular-nums" style={{ fontWeight: 700 }}>
+                          {formatSignedINR(
+                            form.maturity_amount_is_manual && form.maturity_amount !== ""
+                              ? Number(form.maturity_amount) - Number(form.principal_amount || 0)
+                              : fdCalc.interestEarned
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+                          Maturity Amount {form.maturity_amount_is_manual && <span className="badge badge-neutral">Manually set</span>}
+                        </div>
+                        <div className="tabular-nums" style={{ fontWeight: 800, fontSize: "1.1rem" }}>
+                          {formatINR(
+                            form.maturity_amount_is_manual && form.maturity_amount !== ""
+                              ? Number(form.maturity_amount)
+                              : fdCalc.maturityAmount
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>Effective Annual Yield</div>
+                        <div className="tabular-nums" style={{ fontWeight: 700 }}>
+                          {fdCalc.effectiveYield !== null ? `${fdCalc.effectiveYield}%` : "—"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: "0.6rem",
+                        padding: "0.7rem 0.85rem",
+                        borderRadius: "var(--radius-sm)",
+                        background: "var(--warn-soft)",
+                        border: "1px solid rgba(251, 191, 36, 0.35)",
+                        fontSize: "0.84rem",
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      <AlertTriangle size={16} style={{ color: "var(--warn)", flexShrink: 0, marginTop: 2 }} />
+                      <span>
+                        Please double-check the maturity amount. This app may make mistakes, so verify it with your bank&apos;s FD receipt or certificate.
+                      </span>
+                    </div>
+
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", fontSize: "0.85rem", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={form.maturity_amount_is_manual}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            handleChange("maturity_amount_is_manual", checked);
+                            if (checked && !form.maturity_amount) {
+                              handleChange("maturity_amount", String(fdCalc.maturityAmount));
+                            }
+                          }}
+                        />
+                        Override maturity amount manually (exact bank figure)
+                      </label>
+                      {form.maturity_amount_is_manual && (
+                        <input
+                          className="input"
+                          type="number"
+                          step="any"
+                          min="0"
+                          style={{ maxWidth: 180 }}
+                          value={form.maturity_amount}
+                          onChange={(e) => handleChange("maturity_amount", e.target.value)}
+                          placeholder="Exact bank maturity ₹"
+                        />
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="form-group full">
+                  <label className="form-label">Senior Citizen / TDS Note (optional)</label>
+                  <input
+                    className="input"
+                    placeholder="e.g. Form 15G submitted / 0.50% senior citizen rate"
+                    value={form.tds_note}
+                    onChange={(e) => handleChange("tds_note", e.target.value)}
+                  />
+                </div>
+              </>
+            )}
+
+            {/* OTHER */}
+            {isOther && (
               <div className="form-group">
                 <label className="form-label">Interest Rate (% p.a.)</label>
                 <input
@@ -257,7 +998,7 @@ export default function InvestmentModal({
                   step="0.01"
                   min="0"
                   max="100"
-                  placeholder="e.g. 7.25"
+                  placeholder="e.g. 7.1"
                   value={form.interest_rate}
                   onChange={(e) => handleChange("interest_rate", e.target.value)}
                 />
@@ -267,6 +1008,7 @@ export default function InvestmentModal({
               </div>
             )}
 
+            {/* LIC */}
             {isLIC && (
               <>
                 <div className="form-group">
@@ -325,51 +1067,46 @@ export default function InvestmentModal({
               </>
             )}
 
-            {(isFD || isLIC || isOther) && (
+            {(isLIC || isOther) && (
+              <>
+                <div className="form-group">
+                  <label className="form-label">Start Date</label>
+                  <input
+                    className="input"
+                    type="date"
+                    value={form.start_date}
+                    onChange={(e) => handleChange("start_date", e.target.value)}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Current Value (₹, optional)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="Leave blank to use invested"
+                    value={form.current_value}
+                    onChange={(e) => handleChange("current_value", e.target.value)}
+                  />
+                  {errors.current_value && (
+                    <span className="form-error">{errors.current_value}</span>
+                  )}
+                </div>
+              </>
+            )}
+
+            {!isFD && (
               <div className="form-group">
-                <label className="form-label">Start Date</label>
+                <label className="form-label">Expiry / Maturity Date (optional)</label>
                 <input
                   className="input"
                   type="date"
-                  value={form.start_date}
-                  onChange={(e) => handleChange("start_date", e.target.value)}
+                  value={form.maturity_date}
+                  onChange={(e) => handleChange("maturity_date", e.target.value)}
                 />
-              </div>
-            )}
-
-            <div className="form-group">
-              <label className="form-label">Expiry / Maturity Date (optional)</label>
-              <input
-                className="input"
-                type="date"
-                value={form.maturity_date}
-                onChange={(e) => handleChange("maturity_date", e.target.value)}
-              />
-              {errors.maturity_date && (
-                <span className="form-error">{errors.maturity_date}</span>
-              )}
-            </div>
-
-            {!isUnitBased && (
-              <div className="form-group">
-                <label className="form-label">
-                  {isFD
-                    ? "Manual Current Value (₹, optional)"
-                    : "Current Value (₹, optional)"}
-                </label>
-                <input
-                  className="input"
-                  type="number"
-                  step="any"
-                  min="0"
-                  placeholder={
-                    isFD ? "Leave blank for accrued estimate" : "Leave blank to use invested"
-                  }
-                  value={form.current_value}
-                  onChange={(e) => handleChange("current_value", e.target.value)}
-                />
-                {errors.current_value && (
-                  <span className="form-error">{errors.current_value}</span>
+                {errors.maturity_date && (
+                  <span className="form-error">{errors.maturity_date}</span>
                 )}
               </div>
             )}

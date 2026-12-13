@@ -183,6 +183,9 @@ export const api = {
     return request(`/portfolio/summary${query ? `?${query}` : ""}`);
   },
 
+  ackNotice: (id) =>
+    request(`/portfolio/notices/${id}/ack`, { method: "POST" }),
+
   listInvestments: (params = {}) => {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
@@ -210,6 +213,13 @@ export const api = {
 
   quickUpdateValue: (id, payload) =>
     request(`/investments/${id}/value`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  updateSipStatus: (id, payload) =>
+    request(`/investments/${id}/sip-status`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
