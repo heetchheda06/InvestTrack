@@ -15,7 +15,9 @@ import {
   formatINR,
   formatSignedINR,
   formatSignedPct,
+  formatTenureShort,
   formatTrendPct,
+  getInvestmentTenureParts,
   pnlClass,
 } from "../utils/format";
 
@@ -301,14 +303,16 @@ export default function InvestmentDetail() {
                 <strong>{formatINR(inv.principal_amount)}</strong>
               </div>
             )}
-            {inv.tenure_value && (
-              <div>
-                <span className="text-muted">Period:</span>{" "}
-                <strong style={{ textTransform: "capitalize" }}>
-                  {inv.tenure_value} {inv.tenure_unit || "years"}
-                </strong>
-              </div>
-            )}
+            {(() => {
+              const tp = getInvestmentTenureParts(inv);
+              const label = formatTenureShort(tp.years, tp.months, tp.days);
+              return label !== "—" ? (
+                <div>
+                  <span className="text-muted">Tenure:</span>{" "}
+                  <strong>{label}</strong>
+                </div>
+              ) : null;
+            })()}
             {inv.compounding_frequency && (
               <div>
                 <span className="text-muted">Compounding:</span>{" "}

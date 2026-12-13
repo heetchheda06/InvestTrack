@@ -7,9 +7,12 @@ from sqlalchemy.orm import sessionmaker
 
 from app.calculations import (
     ASSET_TYPE_LABELS,
+    add_tenure,
     calculate_fd_accrued_value,
     calculate_fd_maturity,
     calculate_investment_metrics,
+    diff_tenure,
+    normalize_tenure,
 )
 from app.database import Base, get_db
 from app.main import app
@@ -315,3 +318,110 @@ def test_gold_crypto_removed_and_migrated_to_other(client_and_db):
     assert ack.status_code == 200
     summary_after = client.get("/api/portfolio/summary").json()
     assert summary_after["migration_notices"] == []
+
+
+def test_fd_tenure_ymd_and_worked_examples(client_and_db):
+    client, _ = client_and_db
+
+    # 1. Maturity dates for 1y, 6m, 10d, 1y 2m 10d, and month-end starts
+    assert add_tenure(date(2025, 1, 1), years=1) == date(2026, 1, 1)
+    assert add_tenure(date(2025, 1, 1), months=6) == date(2025, 7, 1)
+    assert add_tenure(date(2025, 1, 1), days=10) == date(2025, 1, 11)
+    assert add_tenure(date(2025, 1, 1), years=1, months=2, days=10) == date(2026, 3, 11)
+    assert add_tenure(date(2025, 1, 31), months=1) == date(2025, 2, 28)
+    assert add_tenure(date(2024, 1, 31), months=1) == date(2024, 2, 29)
+    assert add_tenure(date(2024, 2, 29), years=1) == date(2025, 2, 28)
+
+    # 2. Dates -> Y/M/D -> dates round trip gives identical dates
+    for start, end in [
+        (date(2025, 1, 1), date(2026, 3, 11)),
+        (date(2024, 1, 31), date(2024, 3, 1)),
+        (date(2024, 2, 29), date(2025, 2, 28)),
+        (date(2026, 12, 13), date(2028, 2, 23)),
+    ]:
+        y, m, d = diff_tenure(start, end)
+        assert add_tenure(start, y, m, d) == end
+
+    # 3. Normalisation + validation errors
+    y_n, m_n, d_n, adjusted = normalize_tenure(0, 14, 0)
+    assert (y_n, m_n, d_n, adjusted) == (1, 2, 0, True)
+
+    all_zero = client.post(
+        "/api/investments",
+        json={
+            "name": "Zero Tenure FD",
+            "asset_type": "fd",
+            "principal_amount": 100000,
+            "interest_rate": 7.0,
+            "tenure_years": 0,
+            "tenure_months": 0,
+            "tenure_days": 0,
+            "start_date": "2026-01-01",
+        },
+    )
+    assert all_zero.status_code == 422
+
+    bad_dates = client.post(
+        "/api/investments",
+        json={
+            "name": "Bad Dates FD",
+            "asset_type": "fd",
+            "principal_amount": 100000,
+            "interest_rate": 7.0,
+            "tenure_years": 1,
+            "tenure_months": 0,
+            "tenure_days": 0,
+            "start_date": "2026-06-01",
+            "maturity_date": "2026-05-01",
+        },
+    )
+    assert bad_dates.status_code == 422
+
+    # 4. Four worked examples (to the rupee)
+    # Example 1: P ₹2,00,000, R 7%, T = 1 year, quarterly (n = 4) -> ₹2,14,371.81, interest ₹14,371.81
+    m1, i1, _, _ = calculate_fd_maturity(
+        principal=200000,
+        interest_rate=7.0,
+        tenure_years=1,
+        tenure_months=0,
+        tenure_days=0,
+        start_date=date(2025, 1, 1),
+        compounding_frequency="quarterly",
+    )
+    assert m1 == 214371.81
+    assert i1 == 14371.81
+
+    # Example 2: P ₹1,00,000, R 6.5%, T = 1.5 years, quarterly -> ₹1,10,154.78
+    m2, _, _, _ = calculate_fd_maturity(
+        principal=100000,
+        interest_rate=6.5,
+        tenure_years=1,
+        tenure_months=6,
+        tenure_days=0,
+        compounding_frequency="quarterly",
+    )
+    assert m2 == 110154.78
+
+    # Example 3: P ₹50,000, R 7.25%, T = 2 years, monthly (n = 12) -> ₹57,776.77
+    m3, _, _, _ = calculate_fd_maturity(
+        principal=50000,
+        interest_rate=7.25,
+        tenure_years=2,
+        tenure_months=0,
+        tenure_days=0,
+        start_date=date(2025, 1, 1),
+        compounding_frequency="monthly",
+    )
+    assert m3 == 57776.77
+
+    # Example 4: P ₹1,00,000, R 7%, 181 days, simple interest -> ₹1,03,471.23
+    m4, _, _, _ = calculate_fd_maturity(
+        principal=100000,
+        interest_rate=7.0,
+        tenure_years=0,
+        tenure_months=0,
+        tenure_days=181,
+        start_date=date(2025, 1, 1),
+        compounding_frequency="simple",
+    )
+    assert m4 == 103471.23

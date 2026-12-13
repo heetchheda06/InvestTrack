@@ -27,7 +27,7 @@ from pydantic import BaseModel
 
 from sqlalchemy.orm import sessionmaker
 
-from ..calculations import calculate_fd_maturity
+from ..calculations import calculate_fd_maturity, diff_tenure
 from ..database import SessionLocal
 from ..security import get_active_profile, get_current_user, get_unlocked_profile_ids
 from ..smart_import.extractor import extract_documents, parse_flexible_date
@@ -457,6 +457,16 @@ def commit_import_job(
             comp = ext.get("compounding_frequency") or "quarterly"
             t_val = ext.get("tenure_value")
             t_unit = ext.get("tenure_unit") or "years"
+            t_y = ext.get("tenure_years")
+            t_m = ext.get("tenure_months")
+            t_d = ext.get("tenure_days")
+            if t_y is None and t_m is None and t_d is None and t_val:
+                if t_unit == "years":
+                    t_y, t_m, t_d = int(t_val), 0, 0
+                elif t_unit == "months":
+                    t_y, t_m, t_d = int(t_val) // 12, int(t_val) % 12, 0
+                elif t_unit == "days":
+                    t_y, t_m, t_d = 0, int(t_val) // 30, int(t_val) % 30
             calc_mat, _, _, calc_mat_date = calculate_fd_maturity(
                 principal=p_amt,
                 interest_rate=rate,
@@ -465,17 +475,26 @@ def commit_import_job(
                 start_date=s_date,
                 maturity_date=m_date,
                 compounding_frequency=comp,
+                tenure_years=t_y,
+                tenure_months=t_m,
+                tenure_days=t_d,
             )
+            final_mat_date = m_date or calc_mat_date
+            if t_y is None and t_m is None and t_d is None and s_date and final_mat_date and final_mat_date > s_date:
+                t_y, t_m, t_d = diff_tenure(s_date, final_mat_date)
             inv_payload.update(
                 {
                     "fd_number": ext.get("fd_number") or None,
                     "principal_amount": p_amt,
                     "interest_rate": rate,
+                    "tenure_years": t_y,
+                    "tenure_months": t_m,
+                    "tenure_days": t_d,
                     "tenure_value": t_val,
                     "tenure_unit": t_unit if t_val else None,
                     "compounding_frequency": comp,
                     "start_date": s_date,
-                    "maturity_date": m_date or calc_mat_date,
+                    "maturity_date": final_mat_date,
                     "maturity_amount": ext.get("maturity_amount") or calc_mat,
                     "maturity_amount_is_manual": bool(ext.get("maturity_amount")),
                     "tds_note": ext.get("tds_note") or None,

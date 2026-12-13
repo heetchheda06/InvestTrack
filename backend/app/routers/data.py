@@ -37,6 +37,9 @@ CSV_COLUMNS = [
     "principal",
     "rate",
     "tenure",
+    "tenure_years",
+    "tenure_months",
+    "tenure_days",
     "compounding",
     "maturity_amount",
 ]
@@ -88,7 +91,19 @@ def export_transactions_csv(
     for tx in txs:
         inv = tx.investment
         tenure_str = ""
-        if inv and getattr(inv, "tenure_value", None):
+        t_y = getattr(inv, "tenure_years", None) if inv else None
+        t_m = getattr(inv, "tenure_months", None) if inv else None
+        t_d = getattr(inv, "tenure_days", None) if inv else None
+        if inv and (t_y is not None or t_m is not None or t_d is not None):
+            parts = []
+            if t_y:
+                parts.append(f"{t_y}y")
+            if t_m:
+                parts.append(f"{t_m}m")
+            if t_d:
+                parts.append(f"{t_d}d")
+            tenure_str = " ".join(parts)
+        elif inv and getattr(inv, "tenure_value", None):
             tenure_str = f"{inv.tenure_value} {getattr(inv, 'tenure_unit', None) or 'years'}"
         writer.writerow(
             [
@@ -106,6 +121,9 @@ def export_transactions_csv(
                 "" if (not inv or getattr(inv, "principal_amount", None) is None) else inv.principal_amount,
                 "" if (not inv or getattr(inv, "interest_rate", None) is None) else inv.interest_rate,
                 tenure_str,
+                "" if t_y is None else t_y,
+                "" if t_m is None else t_m,
+                "" if t_d is None else t_d,
                 (getattr(inv, "compounding_frequency", None) or "") if inv else "",
                 "" if (not inv or getattr(inv, "maturity_amount", None) is None) else inv.maturity_amount,
             ]
@@ -244,6 +262,9 @@ async def import_transactions_csv(
                 "rate": rate,
                 "tenure_value": tenure_val,
                 "tenure_unit": tenure_unit,
+                "tenure_years": int(float(row["tenure_years"])) if (row.get("tenure_years") or "").strip() else None,
+                "tenure_months": int(float(row["tenure_months"])) if (row.get("tenure_months") or "").strip() else None,
+                "tenure_days": int(float(row["tenure_days"])) if (row.get("tenure_days") or "").strip() else None,
                 "compounding": compounding,
                 "maturity_amount": maturity_amount,
             }
@@ -272,6 +293,12 @@ async def import_transactions_csv(
             if item["tenure_value"] is not None:
                 inv_payload["tenure_value"] = item["tenure_value"]
                 inv_payload["tenure_unit"] = item["tenure_unit"]
+            if item["tenure_years"] is not None:
+                inv_payload["tenure_years"] = item["tenure_years"]
+            if item["tenure_months"] is not None:
+                inv_payload["tenure_months"] = item["tenure_months"]
+            if item["tenure_days"] is not None:
+                inv_payload["tenure_days"] = item["tenure_days"]
             if item["compounding"]:
                 inv_payload["compounding_frequency"] = item["compounding"]
             if item["maturity_amount"] is not None:
@@ -357,6 +384,9 @@ def export_backup(
                 "units_held_manual": getattr(inv, "units_held_manual", None),
                 "fd_number": getattr(inv, "fd_number", None),
                 "principal_amount": getattr(inv, "principal_amount", None),
+                "tenure_years": getattr(inv, "tenure_years", None),
+                "tenure_months": getattr(inv, "tenure_months", None),
+                "tenure_days": getattr(inv, "tenure_days", None),
                 "tenure_value": getattr(inv, "tenure_value", None),
                 "tenure_unit": getattr(inv, "tenure_unit", None),
                 "compounding_frequency": getattr(inv, "compounding_frequency", None),

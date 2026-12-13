@@ -16,7 +16,9 @@ import {
   formatINR,
   formatSignedINR,
   formatSignedPct,
+  formatTenureShort,
   formatTrendPct,
+  getInvestmentTenureParts,
   pnlClass,
 } from "../utils/format";
 
@@ -580,10 +582,11 @@ export default function Investments() {
                                 ? `${inv.interest_rate}%`
                                 : "—"}
                             </td>
-                            <td data-label="Period" style={{ textTransform: "capitalize" }}>
-                              {inv.tenure_value
-                                ? `${inv.tenure_value} ${inv.tenure_unit || "years"}`
-                                : "—"}
+                            <td data-label="Tenure">
+                              {(() => {
+                                const tp = getInvestmentTenureParts(inv);
+                                return formatTenureShort(tp.years, tp.months, tp.days);
+                              })()}
                             </td>
                             <td data-label="Maturity Date">
                               {formatDate(inv.maturity_date)}

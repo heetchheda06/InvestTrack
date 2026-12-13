@@ -3,7 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from ..calculations import calculate_fd_maturity, calculate_investment_metrics
+from ..calculations import calculate_fd_maturity, calculate_investment_metrics, diff_tenure
 from ..schemas import (
     AssetType,
     InvestmentCreate,
@@ -26,6 +26,20 @@ def _serialize_investment(inv) -> InvestmentResponse:
     effective_status = getattr(inv, "status", "active") or "active"
     if effective_status != "closed" and inv.maturity_date and inv.maturity_date <= date.today():
         effective_status = "matured"
+
+    t_years = getattr(inv, "tenure_years", None)
+    t_months = getattr(inv, "tenure_months", None)
+    t_days = getattr(inv, "tenure_days", None)
+    if (
+        inv.asset_type == "fd"
+        and t_years is None
+        and t_months is None
+        and t_days is None
+        and inv.start_date
+        and inv.maturity_date
+        and inv.maturity_date > inv.start_date
+    ):
+        t_years, t_months, t_days = diff_tenure(inv.start_date, inv.maturity_date)
 
     return InvestmentResponse(
         id=inv.id,
@@ -54,6 +68,9 @@ def _serialize_investment(inv) -> InvestmentResponse:
         units_held_manual=getattr(inv, "units_held_manual", None),
         fd_number=getattr(inv, "fd_number", None),
         principal_amount=getattr(inv, "principal_amount", None),
+        tenure_years=t_years,
+        tenure_months=t_months,
+        tenure_days=t_days,
         tenure_value=getattr(inv, "tenure_value", None),
         tenure_unit=getattr(inv, "tenure_unit", None),
         compounding_frequency=getattr(inv, "compounding_frequency", None),
@@ -119,9 +136,22 @@ def create_investment(
             start_date=data.get("start_date"),
             maturity_date=data.get("maturity_date"),
             compounding_frequency=data.get("compounding_frequency") or "quarterly",
+            tenure_years=data.get("tenure_years"),
+            tenure_months=data.get("tenure_months"),
+            tenure_days=data.get("tenure_days"),
         )
         if not data.get("maturity_date") and calc_mat_date:
             data["maturity_date"] = calc_mat_date
+        if (
+            data.get("tenure_years") is None
+            and data.get("tenure_months") is None
+            and data.get("tenure_days") is None
+            and data.get("start_date")
+            and data.get("maturity_date")
+            and data["maturity_date"] > data["start_date"]
+        ):
+            y, m, d = diff_tenure(data["start_date"], data["maturity_date"])
+            data["tenure_years"], data["tenure_months"], data["tenure_days"] = y, m, d
         if not data.get("maturity_amount_is_manual") and calc_mat is not None:
             data["maturity_amount"] = calc_mat
     inv = store.create_investment(data)
@@ -173,11 +203,36 @@ def update_investment(
     updates = payload.model_dump(exclude_unset=True)
     new_start = updates.get("start_date", inv.start_date)
     new_maturity = updates.get("maturity_date", inv.maturity_date)
-    if new_start and new_maturity and new_maturity < new_start:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Maturity date cannot be earlier than start date.",
+    new_type = updates.get("asset_type", inv.asset_type)
+    if new_start and new_maturity:
+        if new_type == "fd" and new_maturity <= new_start:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Maturity date must be after start date.",
+            )
+        if new_maturity < new_start:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Maturity date cannot be earlier than start date.",
+            )
+    if new_type == "fd":
+        calc_mat, _, _, calc_mat_date = calculate_fd_maturity(
+            principal=updates.get("principal_amount", inv.principal_amount),
+            interest_rate=updates.get("interest_rate", inv.interest_rate),
+            tenure_value=updates.get("tenure_value", inv.tenure_value),
+            tenure_unit=updates.get("tenure_unit", inv.tenure_unit),
+            start_date=new_start,
+            maturity_date=new_maturity,
+            compounding_frequency=updates.get("compounding_frequency", inv.compounding_frequency) or "quarterly",
+            tenure_years=updates.get("tenure_years", getattr(inv, "tenure_years", None)),
+            tenure_months=updates.get("tenure_months", getattr(inv, "tenure_months", None)),
+            tenure_days=updates.get("tenure_days", getattr(inv, "tenure_days", None)),
         )
+        if not new_maturity and calc_mat_date:
+            updates["maturity_date"] = calc_mat_date
+        is_manual = updates.get("maturity_amount_is_manual", getattr(inv, "maturity_amount_is_manual", False))
+        if not is_manual and calc_mat is not None:
+            updates["maturity_amount"] = calc_mat
 
     updated = store.update_investment(investment_id, updates, profile_id=profile.id)
     return _serialize_investment(updated)

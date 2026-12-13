@@ -147,9 +147,11 @@ def test_fd_five_calculator_cases():
     m2, _, _, _ = calculate_fd_maturity(100000, 8.0, 2, "years", date(2025, 1, 1), compounding_frequency="yearly")
     assert m2 == 116640.00
 
-    # 3. ₹1,00,000 @ 6% for 6 months monthly -> 103037.75
+    # 3. ₹1,00,000 @ 6% for 6 months monthly: with dates (181/365) -> 103012.41; without dates (6/12) -> 103037.75
     m3, _, _, _ = calculate_fd_maturity(100000, 6.0, 6, "months", date(2025, 1, 1), compounding_frequency="monthly")
-    assert m3 == 103037.75
+    assert m3 == 103012.41
+    m3_nodate, _, _, _ = calculate_fd_maturity(100000, 6.0, 6, "months", None, compounding_frequency="monthly")
+    assert m3_nodate == 103037.75
 
     # 4. ₹1,00,000 @ 7.5% for 2 years half-yearly -> 115865.04
     m4, _, _, _ = calculate_fd_maturity(100000, 7.5, 2, "years", date(2025, 1, 1), compounding_frequency="half_yearly")

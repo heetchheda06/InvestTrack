@@ -1,24 +1,30 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronUp, X } from "lucide-react";
 import { api } from "../api/client";
 import {
   ASSET_TYPES,
   FD_COMPOUNDING_OPTIONS,
   PREMIUM_FREQUENCIES,
   SIP_STATUS_OPTIONS,
-  TENURE_UNITS,
+  addTenureToDate,
   computeFdMaturityClient,
+  daysBetweenISO,
+  diffDatesToTenure,
   formatDate,
   formatINR,
   formatSignedINR,
   formatSignedPct,
+  formatTenureVerbose,
+  getInvestmentTenureParts,
+  normalizeTenure,
   pnlClass,
+  todayIST,
 } from "../utils/format";
 import { useToast } from "./ToastContext";
 import { useScene } from "../context/SceneContext";
 
 function todayISO() {
-  return new Date().toISOString().slice(0, 10);
+  return todayIST();
 }
 
 const EMPTY_FORM = {
@@ -49,8 +55,9 @@ const EMPTY_FORM = {
   // FD fields
   fd_number: "",
   principal_amount: "",
-  tenure_value: "1",
-  tenure_unit: "years",
+  tenure_years: "1",
+  tenure_months: "0",
+  tenure_days: "0",
   compounding_frequency: "quarterly",
   maturity_amount: "",
   maturity_amount_is_manual: false,
@@ -83,13 +90,24 @@ export default function InvestmentModal({
   const [submitError, setSubmitError] = useState("");
   const [saving, setSaving] = useState(false);
   const [matDateTouched, setMatDateTouched] = useState(false);
+  const [tenureHint, setTenureHint] = useState("");
+  const [showFormula, setShowFormula] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setErrors({});
     setSubmitError("");
-    setMatDateTouched(Boolean(initial?.maturity_date));
+    setTenureHint("");
+    setShowFormula(false);
     if (initial) {
+      const tParts = getInvestmentTenureParts(initial);
+      const calcMatFromStart =
+        initial.start_date && (tParts.years + tParts.months + tParts.days > 0)
+          ? addTenureToDate(initial.start_date, tParts.years, tParts.months, tParts.days)
+          : "";
+      setMatDateTouched(
+        Boolean(initial.maturity_date && calcMatFromStart && initial.maturity_date !== calcMatFromStart)
+      );
       setForm({
         ...EMPTY_FORM,
         name: initial.name || "",
@@ -123,8 +141,9 @@ export default function InvestmentModal({
         principal_amount:
           initial.principal_amount ??
           (initial.asset_type === "fd" ? initial.metrics?.total_invested ?? "" : ""),
-        tenure_value: initial.tenure_value ?? "1",
-        tenure_unit: initial.tenure_unit || "years",
+        tenure_years: String(tParts.years),
+        tenure_months: String(tParts.months),
+        tenure_days: String(tParts.days),
         compounding_frequency: initial.compounding_frequency || "quarterly",
         maturity_amount: initial.maturity_amount ?? "",
         maturity_amount_is_manual: Boolean(initial.maturity_amount_is_manual),
@@ -137,6 +156,7 @@ export default function InvestmentModal({
         notes: initial.notes || "",
       });
     } else {
+      setMatDateTouched(false);
       setForm({
         ...EMPTY_FORM,
         asset_type: defaultAssetType || "stock_etf",
@@ -158,27 +178,32 @@ export default function InvestmentModal({
     return computeFdMaturityClient({
       principal: form.principal_amount,
       rate: form.interest_rate,
-      tenureValue: form.tenure_value,
-      tenureUnit: form.tenure_unit,
+      tenureYears: form.tenure_years,
+      tenureMonths: form.tenure_months,
+      tenureDays: form.tenure_days,
       startDate: form.start_date,
+      maturityDate: matDateTouched ? form.maturity_date : "",
       compounding: form.compounding_frequency || "quarterly",
     });
   }, [
     isFD,
     form.principal_amount,
     form.interest_rate,
-    form.tenure_value,
-    form.tenure_unit,
+    form.tenure_years,
+    form.tenure_months,
+    form.tenure_days,
     form.start_date,
+    form.maturity_date,
+    matDateTouched,
     form.compounding_frequency,
   ]);
 
   useEffect(() => {
     if (!open || !isFD || matDateTouched) return;
-    if (fdCalc?.maturityDate) {
-      setForm((prev) => ({ ...prev, maturity_date: fdCalc.maturityDate }));
+    if (fdCalc?.calculatedMaturityDate) {
+      setForm((prev) => ({ ...prev, maturity_date: fdCalc.calculatedMaturityDate }));
     }
-  }, [open, isFD, matDateTouched, fdCalc?.maturityDate]);
+  }, [open, isFD, matDateTouched, fdCalc?.calculatedMaturityDate]);
 
   if (!open) return null;
 
@@ -186,6 +211,54 @@ export default function InvestmentModal({
     setForm((prev) => ({ ...prev, [field]: value }));
     if (errors[field]) {
       setErrors((prev) => ({ ...prev, [field]: undefined }));
+    }
+  };
+
+  const handleTenurePartChange = (field, rawVal) => {
+    setMatDateTouched(false);
+    if (errors.tenure) {
+      setErrors((prev) => ({ ...prev, tenure: undefined }));
+    }
+    if (rawVal === "") {
+      setForm((prev) => ({ ...prev, [field]: "" }));
+      setTenureHint("");
+      return;
+    }
+    const num = Math.max(0, Math.floor(Number(rawVal) || 0));
+    const nextRaw = {
+      tenure_years: field === "tenure_years" ? num : Number(form.tenure_years || 0),
+      tenure_months: field === "tenure_months" ? num : Number(form.tenure_months || 0),
+      tenure_days: field === "tenure_days" ? num : Number(form.tenure_days || 0),
+    };
+    const norm = normalizeTenure(
+      nextRaw.tenure_years,
+      nextRaw.tenure_months,
+      nextRaw.tenure_days
+    );
+    setForm((prev) => ({
+      ...prev,
+      tenure_years: String(norm.years),
+      tenure_months: String(norm.months),
+      tenure_days: String(norm.days),
+    }));
+    setTenureHint(norm.hint);
+  };
+
+  const handleMaturityDateManualChange = (newDate) => {
+    setMatDateTouched(true);
+    setTenureHint("");
+    setForm((prev) => {
+      const updated = { ...prev, maturity_date: newDate };
+      if (isFD && prev.start_date && newDate && newDate > prev.start_date) {
+        const diff = diffDatesToTenure(prev.start_date, newDate);
+        updated.tenure_years = String(diff.years);
+        updated.tenure_months = String(diff.months);
+        updated.tenure_days = String(diff.days);
+      }
+      return updated;
+    });
+    if (errors.maturity_date || errors.tenure) {
+      setErrors((prev) => ({ ...prev, maturity_date: undefined, tenure: undefined }));
     }
   };
 
@@ -246,11 +319,18 @@ export default function InvestmentModal({
       if (form.interest_rate === "" || Number(form.interest_rate) < 0 || Number(form.interest_rate) > 100) {
         next.interest_rate = "Interest rate must be between 0 and 100.";
       }
-      if (form.tenure_value === "" || Number(form.tenure_value) <= 0) {
-        next.tenure_value = "Period must be greater than 0.";
+      const tTotal =
+        Number(form.tenure_years || 0) +
+        Number(form.tenure_months || 0) +
+        Number(form.tenure_days || 0);
+      if (tTotal <= 0) {
+        next.tenure = "Enter a tenure";
       }
       if (!form.start_date) {
         next.start_date = "Start Date is required.";
+      }
+      if (form.start_date && form.maturity_date && form.maturity_date <= form.start_date) {
+        next.maturity_date = "Maturity date must be after start date.";
       }
     }
     if (!isFD && form.current_value !== "" && Number(form.current_value) < 0) {
@@ -307,8 +387,9 @@ export default function InvestmentModal({
       // FD fields
       fd_number: isFD ? form.fd_number.trim() || null : null,
       principal_amount: isFD ? toNumOrNull(form.principal_amount) : null,
-      tenure_value: isFD ? toNumOrNull(form.tenure_value) : null,
-      tenure_unit: isFD ? form.tenure_unit : null,
+      tenure_years: isFD ? Number(form.tenure_years || 0) : null,
+      tenure_months: isFD ? Number(form.tenure_months || 0) : null,
+      tenure_days: isFD ? Number(form.tenure_days || 0) : null,
       compounding_frequency: isFD ? form.compounding_frequency : null,
       maturity_amount: isFD
         ? form.maturity_amount_is_manual
@@ -798,39 +879,69 @@ export default function InvestmentModal({
                     <span className="form-error">{errors.interest_rate}</span>
                   )}
                 </div>
-                <div className="form-group">
-                  <label className="form-label">Period (Tenure) *</label>
-                  <div style={{ display: "flex", gap: "0.5rem" }}>
-                    <input
-                      className="input"
-                      type="number"
-                      min="1"
-                      step="1"
-                      style={{ flex: 1 }}
-                      value={form.tenure_value}
-                      onChange={(e) => {
-                        setMatDateTouched(false);
-                        handleChange("tenure_value", e.target.value);
-                      }}
-                    />
-                    <select
-                      className="select"
-                      style={{ width: 120 }}
-                      value={form.tenure_unit}
-                      onChange={(e) => {
-                        setMatDateTouched(false);
-                        handleChange("tenure_unit", e.target.value);
-                      }}
-                    >
-                      {TENURE_UNITS.map((u) => (
-                        <option key={u.value} value={u.value}>
-                          {u.label}
-                        </option>
-                      ))}
-                    </select>
+                <div className="form-group full">
+                  <label className="form-label">Tenure *</label>
+                  <div className="tenure-grid">
+                    <div>
+                      <label className="text-muted" style={{ fontSize: "0.74rem", display: "block", marginBottom: "0.2rem" }} htmlFor="fd-tenure-years">
+                        Years (0–30)
+                      </label>
+                      <input
+                        id="fd-tenure-years"
+                        className="input"
+                        type="number"
+                        min="0"
+                        max="30"
+                        step="1"
+                        placeholder="0"
+                        value={form.tenure_years}
+                        onChange={(e) => handleTenurePartChange("tenure_years", e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-muted" style={{ fontSize: "0.74rem", display: "block", marginBottom: "0.2rem" }} htmlFor="fd-tenure-months">
+                        Months (0–11)
+                      </label>
+                      <input
+                        id="fd-tenure-months"
+                        className="input"
+                        type="number"
+                        min="0"
+                        step="1"
+                        placeholder="0"
+                        value={form.tenure_months}
+                        onChange={(e) => handleTenurePartChange("tenure_months", e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-muted" style={{ fontSize: "0.74rem", display: "block", marginBottom: "0.2rem" }} htmlFor="fd-tenure-days">
+                        Days (0–30)
+                      </label>
+                      <input
+                        id="fd-tenure-days"
+                        className="input"
+                        type="number"
+                        min="0"
+                        step="1"
+                        placeholder="0"
+                        value={form.tenure_days}
+                        onChange={(e) => handleTenurePartChange("tenure_days", e.target.value)}
+                      />
+                    </div>
                   </div>
-                  {errors.tenure_value && (
-                    <span className="form-error">{errors.tenure_value}</span>
+                  {tenureHint && (
+                    <span className="text-muted" style={{ fontSize: "0.78rem", color: "var(--primary)", marginTop: "0.25rem", display: "block" }}>
+                      {tenureHint}
+                    </span>
+                  )}
+                  {(Number(form.tenure_years || 0) + Number(form.tenure_months || 0) + Number(form.tenure_days || 0) > 0) && (
+                    <span className="text-muted" style={{ fontSize: "0.78rem", marginTop: "0.25rem", display: "block" }}>
+                      Tenure: {formatTenureVerbose(Number(form.tenure_years || 0), Number(form.tenure_months || 0), Number(form.tenure_days || 0))}
+                      {fdCalc?.totalDays > 0 ? ` (${fdCalc.totalDays} days)` : ""}
+                    </span>
+                  )}
+                  {errors.tenure && (
+                    <span className="form-error">{errors.tenure}</span>
                   )}
                 </div>
                 <div className="form-group">
@@ -868,11 +979,15 @@ export default function InvestmentModal({
                     className="input"
                     type="date"
                     value={form.maturity_date}
-                    onChange={(e) => {
-                      setMatDateTouched(true);
-                      handleChange("maturity_date", e.target.value);
-                    }}
+                    onChange={(e) => handleMaturityDateManualChange(e.target.value)}
                   />
+                  {matDateTouched &&
+                    fdCalc?.calculatedMaturityDate &&
+                    form.maturity_date !== fdCalc.calculatedMaturityDate && (
+                      <span className="text-muted" style={{ fontSize: "0.76rem", color: "var(--warn)", marginTop: "0.2rem", display: "block" }}>
+                        Maturity date set manually
+                      </span>
+                    )}
                   {errors.maturity_date && (
                     <span className="form-error">{errors.maturity_date}</span>
                   )}
@@ -895,16 +1010,11 @@ export default function InvestmentModal({
                       <div>
                         <div className="text-muted" style={{ fontSize: "0.75rem" }}>Maturity Date</div>
                         <div style={{ fontWeight: 700 }}>{formatDate(form.maturity_date || fdCalc.maturityDate)}</div>
-                      </div>
-                      <div>
-                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>Interest Earned</div>
-                        <div className="text-gain tabular-nums" style={{ fontWeight: 700 }}>
-                          {formatSignedINR(
-                            form.maturity_amount_is_manual && form.maturity_amount !== ""
-                              ? Number(form.maturity_amount) - Number(form.principal_amount || 0)
-                              : fdCalc.interestEarned
-                          )}
-                        </div>
+                        {fdCalc.totalDays > 0 && (
+                          <div className="text-muted" style={{ fontSize: "0.72rem" }}>
+                            {fdCalc.totalDays} days
+                          </div>
+                        )}
                       </div>
                       <div>
                         <div className="text-muted" style={{ fontSize: "0.75rem" }}>
@@ -915,6 +1025,16 @@ export default function InvestmentModal({
                             form.maturity_amount_is_manual && form.maturity_amount !== ""
                               ? Number(form.maturity_amount)
                               : fdCalc.maturityAmount
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>Interest Earned</div>
+                        <div className="text-gain tabular-nums" style={{ fontWeight: 700 }}>
+                          {formatSignedINR(
+                            form.maturity_amount_is_manual && form.maturity_amount !== ""
+                              ? Number(form.maturity_amount) - Number(form.principal_amount || 0)
+                              : fdCalc.interestEarned
                           )}
                         </div>
                       </div>
@@ -943,6 +1063,46 @@ export default function InvestmentModal({
                       <span>
                         Please double-check the maturity amount. This app may make mistakes, so verify it with your bank&apos;s FD receipt or certificate.
                       </span>
+                    </div>
+
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setShowFormula((s) => !s)}
+                        style={{ paddingLeft: 0, fontSize: "0.82rem" }}
+                      >
+                        {showFormula ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                        How is this calculated?
+                      </button>
+                      {showFormula && (
+                        <div
+                          className="tabular-nums"
+                          style={{
+                            marginTop: "0.45rem",
+                            padding: "0.65rem 0.8rem",
+                            borderRadius: "var(--radius-sm)",
+                            background: "var(--surface)",
+                            border: "1px solid var(--border)",
+                            fontSize: "0.8rem",
+                            color: "var(--text-muted)",
+                            lineHeight: 1.5,
+                          }}
+                        >
+                          {form.compounding_frequency === "simple" ? (
+                            <div>
+                              FD = {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)} × {fdCalc.yearsT?.toFixed(4)}) = <strong>{formatINR(fdCalc.maturityAmount)}</strong>
+                            </div>
+                          ) : (
+                            <div>
+                              FD = {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)}/{fdCalc.n})^({fdCalc.n} × {fdCalc.yearsT?.toFixed(4)}) = <strong>{formatINR(fdCalc.maturityAmount)}</strong>
+                            </div>
+                          )}
+                          <div style={{ fontSize: "0.75rem", marginTop: "0.2rem" }}>
+                            T = {fdCalc.totalDays ? `${fdCalc.totalDays} days ÷ 365` : "Years + Months/12 + Days/365"} = {fdCalc.yearsT?.toFixed(4)} years
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>

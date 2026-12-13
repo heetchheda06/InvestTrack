@@ -73,6 +73,9 @@ class InvestmentBase(BaseModel):
     # Fixed Deposit fields
     fd_number: Optional[str] = Field(default=None, max_length=80)
     principal_amount: Optional[float] = Field(default=None, ge=0)
+    tenure_years: Optional[int] = Field(default=None, ge=0, le=30)
+    tenure_months: Optional[int] = Field(default=None, ge=0, le=11)
+    tenure_days: Optional[int] = Field(default=None, ge=0, le=30)
     tenure_value: Optional[int] = Field(default=None, ge=1)
     tenure_unit: Optional[TenureUnit] = None
     compounding_frequency: Optional[CompoundingFrequency] = None
@@ -87,8 +90,16 @@ class InvestmentBase(BaseModel):
         self.name = self.name.strip()
         if not self.name:
             raise ValueError("Investment name cannot be blank.")
-        if self.start_date and self.maturity_date and self.maturity_date < self.start_date:
-            raise ValueError("Maturity date cannot be earlier than start date.")
+        if self.start_date and self.maturity_date:
+            if self.asset_type == "fd" and self.maturity_date <= self.start_date:
+                raise ValueError("Maturity date must be after start date.")
+            if self.maturity_date < self.start_date:
+                raise ValueError("Maturity date cannot be earlier than start date.")
+        if self.asset_type == "fd":
+            y, m, d = self.tenure_years, self.tenure_months, self.tenure_days
+            if y is not None or m is not None or d is not None:
+                if (y or 0) + (m or 0) + (d or 0) <= 0:
+                    raise ValueError("Enter a tenure greater than 0.")
         if self.sip_start_date and self.sip_end_date and self.sip_end_date < self.sip_start_date:
             raise ValueError("SIP end date cannot be earlier than SIP start date.")
         if self.asset_type == "mutual_fund" and self.sip_status == "active":
@@ -129,6 +140,9 @@ class InvestmentUpdate(BaseModel):
     # Fixed Deposit fields
     fd_number: Optional[str] = Field(default=None, max_length=80)
     principal_amount: Optional[float] = Field(default=None, ge=0)
+    tenure_years: Optional[int] = Field(default=None, ge=0, le=30)
+    tenure_months: Optional[int] = Field(default=None, ge=0, le=11)
+    tenure_days: Optional[int] = Field(default=None, ge=0, le=30)
     tenure_value: Optional[int] = Field(default=None, ge=1)
     tenure_unit: Optional[TenureUnit] = None
     compounding_frequency: Optional[CompoundingFrequency] = None
@@ -144,8 +158,16 @@ class InvestmentUpdate(BaseModel):
             self.name = self.name.strip()
             if not self.name:
                 raise ValueError("Investment name cannot be blank.")
-        if self.start_date and self.maturity_date and self.maturity_date < self.start_date:
-            raise ValueError("Maturity date cannot be earlier than start date.")
+        if self.start_date and self.maturity_date:
+            if self.asset_type == "fd" and self.maturity_date <= self.start_date:
+                raise ValueError("Maturity date must be after start date.")
+            if self.maturity_date < self.start_date:
+                raise ValueError("Maturity date cannot be earlier than start date.")
+        if self.asset_type == "fd":
+            y, m, d = self.tenure_years, self.tenure_months, self.tenure_days
+            if y is not None or m is not None or d is not None:
+                if (y or 0) + (m or 0) + (d or 0) <= 0:
+                    raise ValueError("Enter a tenure greater than 0.")
         if self.sip_start_date and self.sip_end_date and self.sip_end_date < self.sip_start_date:
             raise ValueError("SIP end date cannot be earlier than SIP start date.")
         return self

@@ -151,12 +151,80 @@ def calculate_xirr(
     return None
 
 
+def normalize_tenure(years: int = 0, months: int = 0, days: int = 0) -> tuple[int, int, int, bool]:
+    """Normalise (years, months, days) into (0-30, 0-11, 0-30). Returns (y, m, d, adjusted)."""
+    y = max(0, int(years or 0))
+    m = max(0, int(months or 0))
+    d = max(0, int(days or 0))
+    orig = (y, m, d)
+    if d > 30:
+        m += d // 30
+        d = d % 30
+    if m > 11:
+        y += m // 12
+        m = m % 12
+    if y > 30:
+        y = 30
+    return y, m, d, (y, m, d) != orig
+
+
+def add_tenure(
+    start_date: Optional[date],
+    years: int = 0,
+    months: int = 0,
+    days: int = 0,
+) -> Optional[date]:
+    """Add years, then calendar months (clamping to month end), then days."""
+    if not start_date:
+        return None
+    y = int(years or 0)
+    m = int(months or 0)
+    d = int(days or 0)
+    if y == 0 and m == 0 and d == 0:
+        return None
+    anchor = add_months(start_date, y * 12 + m)
+    return anchor + timedelta(days=d)
+
+
+def diff_tenure(start_date: date, maturity_date: date) -> tuple[int, int, int]:
+    """Decompose (start_date -> maturity_date) into (years, months, days) with exact round-trip."""
+    if maturity_date <= start_date:
+        return 0, 0, 0
+    years = maturity_date.year - start_date.year
+    months = maturity_date.month - start_date.month
+    if months < 0:
+        years -= 1
+        months += 12
+    anchor = add_months(start_date, years * 12 + months)
+    if anchor > maturity_date:
+        if months == 0:
+            years -= 1
+            months = 11
+        else:
+            months -= 1
+        anchor = add_months(start_date, years * 12 + months)
+    days = (maturity_date - anchor).days
+    return max(0, years), max(0, months), max(0, days)
+
+
 def calculate_fd_maturity_date(
     start_date: Optional[date],
-    tenure_value: Optional[int],
-    tenure_unit: Optional[str],
+    tenure_value: Optional[int] = None,
+    tenure_unit: Optional[str] = None,
+    tenure_years: Optional[int] = None,
+    tenure_months: Optional[int] = None,
+    tenure_days: Optional[int] = None,
 ) -> Optional[date]:
-    if not start_date or not tenure_value or tenure_value <= 0:
+    if not start_date:
+        return None
+    if tenure_years is not None or tenure_months is not None or tenure_days is not None:
+        y = int(tenure_years or 0)
+        m = int(tenure_months or 0)
+        d = int(tenure_days or 0)
+        if y + m + d > 0:
+            return add_tenure(start_date, y, m, d)
+        return None
+    if not tenure_value or tenure_value <= 0:
         return None
     unit = (tenure_unit or "years").lower()
     if unit == "years":
@@ -176,12 +244,22 @@ def calculate_fd_maturity(
     start_date: Optional[date] = None,
     maturity_date: Optional[date] = None,
     compounding_frequency: Optional[str] = "quarterly",
+    tenure_years: Optional[int] = None,
+    tenure_months: Optional[int] = None,
+    tenure_days: Optional[int] = None,
 ) -> tuple[Optional[float], Optional[float], Optional[float], Optional[date]]:
     """
     Compute (maturity_amount, interest_earned, effective_annual_yield, computed_maturity_date).
+    Uses T = actual days between start_date and maturity_date / 365 when dates are present,
+    falling back to Years + Months/12 + Days/365 when dates are omitted.
     """
     computed_mat_date = maturity_date or calculate_fd_maturity_date(
-        start_date, tenure_value, tenure_unit
+        start_date,
+        tenure_value=tenure_value,
+        tenure_unit=tenure_unit,
+        tenure_years=tenure_years,
+        tenure_months=tenure_months,
+        tenure_days=tenure_days,
     )
     if principal is None or principal <= 0:
         return None, None, None, computed_mat_date
@@ -190,7 +268,16 @@ def calculate_fd_maturity(
     r = rate_pct / 100.0
     comp = (compounding_frequency or "quarterly").lower()
 
-    if tenure_value and tenure_value > 0:
+    if start_date and computed_mat_date and computed_mat_date > start_date:
+        t = (computed_mat_date - start_date).days / 365.0
+    elif tenure_years is not None or tenure_months is not None or tenure_days is not None:
+        y = int(tenure_years or 0)
+        m = int(tenure_months or 0)
+        d = int(tenure_days or 0)
+        if y + m + d <= 0:
+            return round(float(principal), 2), 0.0, 0.0, computed_mat_date
+        t = float(y) + float(m) / 12.0 + float(d) / 365.0
+    elif tenure_value and tenure_value > 0:
         unit = (tenure_unit or "years").lower()
         if unit == "years":
             t = float(tenure_value)
@@ -198,8 +285,6 @@ def calculate_fd_maturity(
             t = float(tenure_value) / 12.0
         else:
             t = float(tenure_value) / 365.0
-    elif start_date and computed_mat_date and computed_mat_date > start_date:
-        t = (computed_mat_date - start_date).days / 365.0
     else:
         return round(float(principal), 2), 0.0, 0.0, computed_mat_date
 
@@ -442,6 +527,9 @@ def calculate_investment_metrics(
             start_date=_get(investment, "start_date"),
             maturity_date=_get(investment, "maturity_date"),
             compounding_frequency=_get(investment, "compounding_frequency") or "quarterly",
+            tenure_years=_get(investment, "tenure_years"),
+            tenure_months=_get(investment, "tenure_months"),
+            tenure_days=_get(investment, "tenure_days"),
         )
         if _get(investment, "maturity_amount_is_manual") and _get(investment, "maturity_amount") is not None:
             fd_maturity_amount = round(float(_get(investment, "maturity_amount")), 2)

@@ -114,6 +114,9 @@ class Investment(Base):
     # Fixed Deposit fields
     fd_number: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     principal_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    tenure_years: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    tenure_months: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    tenure_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     tenure_value: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     tenure_unit: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     compounding_frequency: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
