@@ -297,3 +297,72 @@ def decrypt_backup_bytes(encrypted_bytes: bytes, password: str) -> bytes:
         return aesgcm.decrypt(nonce, ciphertext, None)
     except Exception as exc:
         raise ValueError(f"Unable to decrypt backup (wrong password or corrupted file): {exc}")
+
+
+_firebase_app = None
+
+
+def _get_firebase_app():
+    global _firebase_app
+    if _firebase_app is not None:
+        return _firebase_app
+
+    import firebase_admin
+    from firebase_admin import credentials
+
+    if firebase_admin._apps:
+        _firebase_app = firebase_admin.get_app()
+        return _firebase_app
+
+    sa_json = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON")
+    sa_path = os.getenv("FIREBASE_SERVICE_ACCOUNT_PATH")
+    project_id = os.getenv("FIREBASE_PROJECT_ID", "investtrack-3a015")
+
+    if sa_json:
+        cred = credentials.Certificate(json.loads(sa_json))
+        _firebase_app = firebase_admin.initialize_app(cred)
+    elif sa_path and os.path.isfile(sa_path):
+        cred = credentials.Certificate(sa_path)
+        _firebase_app = firebase_admin.initialize_app(cred)
+    else:
+        _firebase_app = firebase_admin.initialize_app(options={"projectId": project_id})
+    return _firebase_app
+
+
+def verify_firebase_id_token(id_token: str) -> dict[str, Any]:
+    """
+    Verify a Firebase ID token on the server using firebase-admin.
+    Ensures valid signature, non-expired, matching project audience, and email_verified=True.
+    """
+    from firebase_admin import auth as fb_auth
+
+    try:
+        app = _get_firebase_app()
+        decoded = fb_auth.verify_id_token(id_token, app=app)
+    except Exception as exc:
+        logger.warning("Firebase ID token verification failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired Google sign-in token.",
+        )
+
+    expected_project = os.getenv("FIREBASE_PROJECT_ID")
+    if expected_project and decoded.get("aud") != expected_project:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token audience mismatch.",
+        )
+
+    if not decoded.get("email_verified"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google account email is not verified.",
+        )
+
+    if not decoded.get("email") or not decoded.get("uid"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incomplete Google account profile.",
+        )
+
+    return decoded

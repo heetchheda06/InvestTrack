@@ -7,6 +7,7 @@ import Layout from "./components/Layout";
 import { ToastProvider } from "./components/ToastContext";
 import WealthLoader from "./components/WealthLoader";
 import { SceneProvider, useScene } from "./context/SceneContext";
+import { signOutFirebase } from "./lib/firebase";
 import Dashboard from "./pages/Dashboard";
 import InvestmentDetail from "./pages/InvestmentDetail";
 import Investments from "./pages/Investments";
@@ -18,7 +19,7 @@ const ThreeBackground = lazy(() => import("./three/ThreeBackground"));
 
 const INACTIVITY_MS = 30 * 60 * 1000;
 
-function AnimatedRoutes({ user }) {
+function AnimatedRoutes({ user, onUserUpdated }) {
   const location = useLocation();
   const { setSceneMode, effectsDisabled } = useScene();
 
@@ -45,7 +46,7 @@ function AnimatedRoutes({ user }) {
           <Route path="/investments" element={<Investments />} />
           <Route path="/investments/:id" element={<InvestmentDetail />} />
           <Route path="/transactions" element={<Transactions />} />
-          <Route path="/settings" element={<Settings user={user} />} />
+          <Route path="/settings" element={<Settings user={user} onUserUpdated={onUserUpdated} />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </motion.div>
@@ -107,6 +108,7 @@ function AppShell() {
     } catch {
       // ignore if already expired
     }
+    await signOutFirebase();
     setVaultStep(1);
     setSceneMode("login");
     setAuthState((prev) => ({
@@ -195,8 +197,13 @@ function AppShell() {
           />
         ) : (
           <BrowserRouter>
-            <Layout onLock={handleLock} onLogout={handleLogout}>
-              <AnimatedRoutes user={authState.user} />
+            <Layout user={authState.user} onLock={handleLock} onLogout={handleLogout}>
+              <AnimatedRoutes
+                user={authState.user}
+                onUserUpdated={(updatedUser) =>
+                  setAuthState((prev) => ({ ...prev, user: updatedUser }))
+                }
+              />
             </Layout>
           </BrowserRouter>
         )}

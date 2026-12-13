@@ -36,6 +36,21 @@ def _ensure_sqlite_columns():
                     "ALTER TABLE investments ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'active'"
                 )
             )
+        user_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()
+        }
+        if user_cols:
+            if "auth_provider" not in user_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE users ADD COLUMN auth_provider VARCHAR(30) NOT NULL DEFAULT 'local'"
+                    )
+                )
+            if "firebase_uid" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN firebase_uid VARCHAR(128)"))
+            if "avatar_url" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN avatar_url VARCHAR(500)"))
 
 
 @asynccontextmanager

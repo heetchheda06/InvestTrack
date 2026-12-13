@@ -12,7 +12,14 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import { PasswordInput, PinKeypad } from "../components/AuthWidgets";
+import GoogleButton from "../components/GoogleButton";
 import { useScene } from "../context/SceneContext";
+import {
+  consumeGoogleRedirectResult,
+  isFirebaseConfigured,
+  mapFirebaseError,
+  signInWithGoogle,
+} from "../lib/firebase";
 
 export default function LoginFlow({
   needsSetup,
@@ -26,6 +33,8 @@ export default function LoginFlow({
   const [step1Mode, setStep1Mode] = useState(needsSetup ? "signup" : "signin");
   const [stepToken, setStepToken] = useState(initialLockState?.stepToken || "");
   const [needsPinSetup, setNeedsPinSetup] = useState(false);
+  const [needsPasswordSetup, setNeedsPasswordSetup] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
 
   useEffect(() => {
     setStep1Mode(needsSetup ? "signup" : "signin");
@@ -110,6 +119,57 @@ export default function LoginFlow({
 
   // --- Handlers ---
 
+  const completeGoogleStep1 = async (idToken) => {
+    const res = await api.googleLogin(idToken);
+    setStepToken(res.step_token);
+    setNeedsPinSetup(Boolean(res.needs_pin_setup));
+    setNeedsPasswordSetup(Boolean(res.needs_password_setup));
+    setPin("");
+    setConfirmPin("");
+    if (res.recovery_codes && res.recovery_codes.length > 0) {
+      setRecoveryCodes(res.recovery_codes);
+      setView("recovery_codes");
+    } else {
+      setView(2);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    consumeGoogleRedirectResult()
+      .then((idToken) => {
+        if (active && idToken) {
+          setGoogleLoading(true);
+          return completeGoogleStep1(idToken);
+        }
+      })
+      .catch((err) => {
+        if (active) setError(mapFirebaseError(err));
+      })
+      .finally(() => {
+        if (active) setGoogleLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleGoogleContinue = async () => {
+    setError("");
+    setInfoMsg("");
+    setGoogleLoading(true);
+    try {
+      const idToken = await signInWithGoogle();
+      if (idToken) {
+        await completeGoogleStep1(idToken);
+      }
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
   const handleCreateAccount = async (e) => {
     e.preventDefault();
     setError("");
@@ -119,6 +179,7 @@ export default function LoginFlow({
       setStepToken(res.step_token);
       setRecoveryCodes(res.recovery_codes);
       setNeedsPinSetup(true);
+      setNeedsPasswordSetup(false);
       setIdentifier(email);
       setPassword("");
       setView("recovery_codes");
@@ -137,6 +198,7 @@ export default function LoginFlow({
       const res = await api.step1Login({ identifier, password });
       setStepToken(res.step_token);
       setNeedsPinSetup(res.status === "pin_setup_required");
+      setNeedsPasswordSetup(Boolean(res.needs_password_setup));
       setPassword("");
       setPin("");
       setConfirmPin("");
@@ -165,6 +227,7 @@ export default function LoginFlow({
         ? await api.step2SetPin({ step_token: stepToken, pin, confirm_pin: confirmPin })
         : await api.step2VerifyPin({ step_token: stepToken, pin });
       setStepToken(res.step_token);
+      setNeedsPasswordSetup(Boolean(res.needs_password_setup));
       setPin("");
       setConfirmPin("");
       setConfirmPassword("");
@@ -181,10 +244,15 @@ export default function LoginFlow({
     setError("");
     setLoading(true);
     try {
-      const res = await api.step3VerifyPassword({
-        step_token: stepToken,
-        password: confirmPassword,
-      });
+      const res = needsPasswordSetup
+        ? await api.step3SetPassword({
+            step_token: stepToken,
+            password: confirmPassword,
+          })
+        : await api.step3VerifyPassword({
+            step_token: stepToken,
+            password: confirmPassword,
+          });
       setConfirmPassword("");
       celebrate("coin");
       onAuthenticated(res.user);
@@ -271,6 +339,36 @@ export default function LoginFlow({
       handleApiError(err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleGoogleReset = async (action) => {
+    setError("");
+    if (action === "reset_pin" && newPin.length < 4) {
+      setError("Enter your new 4 to 6 digit PIN first.");
+      return;
+    }
+    if (action === "reset_password" && !newPassword) {
+      setError("Enter your new strong password first.");
+      return;
+    }
+    setGoogleLoading(true);
+    try {
+      const idToken = await signInWithGoogle();
+      if (!idToken) return;
+      const res = await api.resetWithGoogle({
+        id_token: idToken,
+        action,
+        ...(action === "reset_pin" ? { new_pin: newPin } : { new_password: newPassword }),
+      });
+      setNewPin("");
+      setNewPassword("");
+      resetToSignIn();
+      setInfoMsg(res.message);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setGoogleLoading(false);
     }
   };
 
@@ -370,7 +468,21 @@ export default function LoginFlow({
 
         {/* STEP 1: Sign Up or Sign In */}
         {view === 1 && (
-          <div className="segmented-control" style={{ marginBottom: "1rem" }} role="tablist" aria-label="Authentication mode">
+          <>
+            <GoogleButton
+              loading={googleLoading}
+              disabled={lockoutSeconds > 0}
+              onClick={handleGoogleContinue}
+            />
+            {!isFirebaseConfigured() && (
+              <p className="text-muted" style={{ fontSize: "0.75rem", textAlign: "center", marginTop: "0.35rem" }}>
+                Add Firebase config in <code>frontend/.env</code> to enable Google sign-in.
+              </p>
+            )}
+            <div className="auth-divider">
+              <span>or</span>
+            </div>
+            <div className="segmented-control" style={{ marginBottom: "1rem" }} role="tablist" aria-label="Authentication mode">
             <button
               type="button"
               role="tab"
@@ -398,6 +510,7 @@ export default function LoginFlow({
               Sign In
             </button>
           </div>
+          </>
         )}
 
         {view === 1 && step1Mode === "signup" && (
@@ -612,21 +725,30 @@ export default function LoginFlow({
           </form>
         )}
 
-        {/* STEP 3: Password Confirmation */}
+        {/* STEP 3: Password Confirmation or First-time App Password Setup */}
         {view === 3 && (
           <form onSubmit={handleStep3Submit} className="auth-form">
             <h2 className="auth-title" style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
-              <Lock size={18} /> Confirm your password
+              <Lock size={18} />{" "}
+              {needsPasswordSetup ? "Create your app password" : "Confirm your password"}
             </h2>
             <p className="auth-sub">
-              Final step: re-enter your account password to unlock your portfolio.
+              {needsPasswordSetup
+                ? "Extra protection for your financial data. Used for Step 3 unlock and Backup/Restore."
+                : "Final step: re-enter your account password to unlock your portfolio."}
             </p>
             <div className="form-group">
-              <label className="form-label" htmlFor="step3-pw">Password</label>
+              <label className="form-label" htmlFor="step3-pw">
+                {needsPasswordSetup
+                  ? "App Password (min 10 chars, upper, lower, number, symbol)"
+                  : "Password"}
+              </label>
               <PasswordInput
                 id="step3-pw"
                 value={confirmPassword}
                 onChange={setConfirmPassword}
+                autoComplete={needsPasswordSetup ? "new-password" : "current-password"}
+                showStrength={needsPasswordSetup}
               />
             </div>
             <button
@@ -634,21 +756,27 @@ export default function LoginFlow({
               className="btn btn-primary"
               disabled={loading || lockoutSeconds > 0}
             >
-              {loading ? "Unlocking..." : "Unlock InvestTrack"}
+              {loading
+                ? "Unlocking..."
+                : needsPasswordSetup
+                ? "Save App Password & Unlock"
+                : "Unlock InvestTrack"}
             </button>
             <div className="auth-links">
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => {
-                  setError("");
-                  setInfoMsg("");
-                  setForgotIdentifier(identifier);
-                  setView("forgot_password");
-                }}
-              >
-                Forgot password?
-              </button>
+              {!needsPasswordSetup && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setError("");
+                    setInfoMsg("");
+                    setForgotIdentifier(identifier);
+                    setView("forgot_password");
+                  }}
+                >
+                  Forgot password?
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
@@ -709,6 +837,11 @@ export default function LoginFlow({
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading ? "Resetting..." : "Reset Password"}
             </button>
+            <GoogleButton
+              label="Or verify with Google"
+              loading={googleLoading}
+              onClick={() => handleGoogleReset("reset_password")}
+            />
             <button type="button" className="btn btn-ghost btn-sm" onClick={resetToSignIn}>
               <ArrowLeft size={14} /> Back to sign in
             </button>
@@ -777,6 +910,11 @@ export default function LoginFlow({
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading ? "Resetting PIN..." : "Reset PIN"}
             </button>
+            <GoogleButton
+              label="Or verify with Google"
+              loading={googleLoading}
+              onClick={() => handleGoogleReset("reset_pin")}
+            />
             <button type="button" className="btn btn-ghost btn-sm" onClick={resetToSignIn}>
               <ArrowLeft size={14} /> Back to sign in
             </button>

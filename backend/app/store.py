@@ -74,8 +74,21 @@ class SQLStore:
             .first()
         )
 
+    def find_user_by_firebase_uid(self, uid: str) -> Optional[User]:
+        return self.db.query(User).filter(User.firebase_uid == uid).first()
+
+    def find_user_by_email(self, email: str) -> Optional[User]:
+        return self.db.query(User).filter(User.email == email.strip().lower()).first()
+
     def create_user(
-        self, name: str, email: str, username: str, password_hash: str
+        self,
+        name: str,
+        email: str,
+        username: str,
+        password_hash: Optional[str],
+        auth_provider: str = "local",
+        firebase_uid: Optional[str] = None,
+        avatar_url: Optional[str] = None,
     ) -> User:
         user = User(
             name=name,
@@ -83,6 +96,9 @@ class SQLStore:
             username=username,
             password_hash=password_hash,
             pin_hash=None,
+            auth_provider=auth_provider,
+            firebase_uid=firebase_uid,
+            avatar_url=avatar_url,
         )
         self.db.add(user)
         self.db.flush()
@@ -377,10 +393,11 @@ def _get_mongo_db():
     uri = os.getenv("MONGODB_URI")
     db_name = os.getenv("MONGODB_DB_NAME", "investtrack")
     if _mongo_client is None:
-        _mongo_client = MongoClient(uri, serverSelectionTimeoutMS=10000)
+        _mongo_client = MongoClient(uri, serverSelectionTimeoutMS=5000)
         db = _mongo_client[db_name]
         db["users"].create_index("email", unique=True)
         db["users"].create_index("username", unique=True)
+        db["users"].create_index("firebase_uid", unique=True, sparse=True)
         db["investments"].create_index("id", unique=True)
         db["transactions"].create_index("id", unique=True)
         db["transactions"].create_index("investment_id")
@@ -410,8 +427,11 @@ class MongoStore:
             name=doc["name"],
             email=doc["email"],
             username=doc["username"],
-            password_hash=doc["password_hash"],
+            password_hash=doc.get("password_hash"),
             pin_hash=doc.get("pin_hash"),
+            auth_provider=doc.get("auth_provider", "local"),
+            firebase_uid=doc.get("firebase_uid"),
+            avatar_url=doc.get("avatar_url"),
             created_at=_to_dt(doc.get("created_at")),
             updated_at=_to_dt(doc.get("updated_at")),
         )
@@ -470,8 +490,23 @@ class MongoStore:
         )
         return self._doc_to_user(doc)
 
+    def find_user_by_firebase_uid(self, uid: str) -> Optional[SimpleNamespace]:
+        return self._doc_to_user(self.db["users"].find_one({"firebase_uid": uid}))
+
+    def find_user_by_email(self, email: str) -> Optional[SimpleNamespace]:
+        return self._doc_to_user(
+            self.db["users"].find_one({"email": email.strip().lower()})
+        )
+
     def create_user(
-        self, name: str, email: str, username: str, password_hash: str
+        self,
+        name: str,
+        email: str,
+        username: str,
+        password_hash: Optional[str],
+        auth_provider: str = "local",
+        firebase_uid: Optional[str] = None,
+        avatar_url: Optional[str] = None,
     ) -> SimpleNamespace:
         now = _utc_now()
         doc = {
@@ -481,6 +516,9 @@ class MongoStore:
             "username": username,
             "password_hash": password_hash,
             "pin_hash": None,
+            "auth_provider": auth_provider,
+            "firebase_uid": firebase_uid,
+            "avatar_url": avatar_url,
             "created_at": now,
             "updated_at": now,
         }

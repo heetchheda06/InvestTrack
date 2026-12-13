@@ -14,3 +14,8 @@ frontend/dist/
 .env
 .DS_Store
 Thumbs.db
+.env.local
+.env.*.local
+frontend/.env
+firebase-service-account*.json
+backend/firebase-service-account*.json

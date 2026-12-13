@@ -29,6 +29,7 @@ from ..security import (
     validate_pin,
     validate_strong_password,
     verify_csrf,
+    verify_firebase_id_token,
     verify_secret,
 )
 from ..store import get_store
@@ -257,6 +258,68 @@ class ChangePinRequest(BaseModel):
         return v
 
 
+class GoogleAuthRequest(BaseModel):
+    id_token: str = Field(..., min_length=10)
+
+
+class Step3SetPasswordRequest(BaseModel):
+    step_token: str
+    password: str
+
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, v: str) -> str:
+        validate_strong_password(v)
+        return v
+
+
+class GoogleResetRequest(BaseModel):
+    id_token: str = Field(..., min_length=10)
+    action: Literal["reset_pin", "reset_password"]
+    new_pin: Optional[str] = None
+    new_password: Optional[str] = None
+
+    @field_validator("new_pin")
+    @classmethod
+    def check_pin(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None:
+            validate_pin(v)
+        return v
+
+    @field_validator("new_password")
+    @classmethod
+    def check_password(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None:
+            validate_strong_password(v)
+        return v
+
+
+def _user_profile(user) -> dict:
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": mask_email(user.email),
+        "username": user.username,
+        "avatar_url": getattr(user, "avatar_url", None),
+        "auth_provider": getattr(user, "auth_provider", "local") or "local",
+        "has_google": bool(getattr(user, "firebase_uid", None)),
+        "has_pin": bool(getattr(user, "pin_hash", None)),
+        "has_app_password": bool(getattr(user, "password_hash", None)),
+    }
+
+
+def _derive_unique_username(store, email: str) -> str:
+    base = "".join(c for c in email.split("@", 1)[0].lower() if c.isalnum() or c in "-_")
+    if len(base) < 3:
+        base = "user"
+    candidate = base[:40]
+    suffix = 1
+    while store.find_user_by_identifier(candidate):
+        candidate = f"{base[:34]}_{suffix}"
+        suffix += 1
+    return candidate
+
+
 # --- Routes ---
 
 
@@ -274,12 +337,7 @@ def get_auth_status(request: Request, store=Depends(get_store)):
                 "authenticated": True,
                 "needs_setup": False,
                 "csrf_token": request.cookies.get(CSRF_COOKIE_NAME, ""),
-                "user": {
-                    "id": user.id,
-                    "name": user.name,
-                    "email": mask_email(user.email),
-                    "username": user.username,
-                },
+                "user": _user_profile(user),
             }
     return {"authenticated": False, "needs_setup": False, "user": None}
 
@@ -338,7 +396,78 @@ def login_step1(payload: Step1Request, request: Request, store=Depends(get_store
     return {
         "status": "pin_setup_required" if needs_pin_setup else "pin_required",
         "step_token": step_token,
+        "needs_pin_setup": needs_pin_setup,
+        "needs_password_setup": user.password_hash is None,
     }
+
+
+@router.post("/google")
+def login_with_google(
+    payload: GoogleAuthRequest, request: Request, store=Depends(get_store)
+):
+    key = _client_key(request)
+    _check_lockout(store, "step1", key)
+
+    try:
+        decoded = verify_firebase_id_token(payload.id_token)
+    except HTTPException:
+        _record_failure(store, "step1", key)
+        raise
+
+    uid = decoded["uid"]
+    email = decoded["email"].strip().lower()
+    name = (decoded.get("name") or email.split("@", 1)[0]).strip()
+    avatar_url = decoded.get("picture")
+
+    user = store.find_user_by_firebase_uid(uid)
+    recovery_codes = None
+
+    if not user:
+        existing_by_email = store.find_user_by_email(email)
+        if existing_by_email:
+            updates = {"firebase_uid": uid}
+            if avatar_url and not getattr(existing_by_email, "avatar_url", None):
+                updates["avatar_url"] = avatar_url
+            store.update_user_fields(existing_by_email.id, updates)
+            user = store.get_user_by_id(existing_by_email.id)
+        else:
+            if store.count_users() > 0:
+                _record_failure(store, "step1", key)
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Account exists with a different sign-in method.",
+                )
+            username = _derive_unique_username(store, email)
+            user = store.create_user(
+                name=name,
+                email=email,
+                username=username,
+                password_hash=None,
+                auth_provider="google",
+                firebase_uid=uid,
+                avatar_url=avatar_url,
+            )
+            recovery_codes = generate_recovery_codes(8)
+            store.create_recovery_codes(
+                user.id, [hash_secret(c) for c in recovery_codes]
+            )
+
+    _clear_failures(store, "step1", key)
+    logger.info("Google Step 1 sign-in: user_id=%s", user.id)
+    needs_pin_setup = user.pin_hash is None
+    needs_password_setup = user.password_hash is None
+    step_token = create_step_token(
+        user.id, "step1_done", needs_pin_setup=needs_pin_setup
+    )
+    resp = {
+        "status": "pin_setup_required" if needs_pin_setup else "pin_required",
+        "step_token": step_token,
+        "needs_pin_setup": needs_pin_setup,
+        "needs_password_setup": needs_password_setup,
+    }
+    if recovery_codes is not None:
+        resp["recovery_codes"] = recovery_codes
+    return resp
 
 
 @router.post("/step2/set-pin")
@@ -361,7 +490,12 @@ def login_step2_set_pin(payload: Step2SetPinRequest, store=Depends(get_store)):
     store.update_user_fields(user.id, {"pin_hash": hash_secret(payload.pin)})
 
     next_token = create_step_token(user.id, "step2_done")
-    return {"status": "password_confirm_required", "step_token": next_token}
+    needs_pw_setup = user.password_hash is None
+    return {
+        "status": "password_setup_required" if needs_pw_setup else "password_confirm_required",
+        "step_token": next_token,
+        "needs_password_setup": needs_pw_setup,
+    }
 
 
 @router.post("/step2/verify-pin")
@@ -388,7 +522,38 @@ def login_step2_verify_pin(
 
     _clear_failures(store, "step2", key)
     next_token = create_step_token(user.id, "step2_done")
-    return {"status": "password_confirm_required", "step_token": next_token}
+    needs_pw_setup = user.password_hash is None
+    return {
+        "status": "password_setup_required" if needs_pw_setup else "password_confirm_required",
+        "step_token": next_token,
+        "needs_password_setup": needs_pw_setup,
+    }
+
+
+@router.post("/step3/set-password")
+def login_step3_set_password(
+    payload: Step3SetPasswordRequest,
+    response: Response,
+    store=Depends(get_store),
+):
+    token_data = decode_step_token(payload.step_token, expected_step="step2_done")
+    user = store.get_user_by_id(int(token_data["sub"]))
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session.")
+    if user.password_hash is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="App password is already configured.",
+        )
+
+    store.update_user_fields(user.id, {"password_hash": hash_secret(payload.password)})
+    user = store.get_user_by_id(user.id)
+    csrf_token = _issue_session_cookies(response, user.id)
+    return {
+        "authenticated": True,
+        "csrf_token": csrf_token,
+        "user": _user_profile(user),
+    }
 
 
 @router.post("/step3")
@@ -403,7 +568,12 @@ def login_step3_verify_password(
     _check_lockout(store, "step3", key)
 
     user = store.get_user_by_id(int(token_data["sub"]))
-    if not user or not verify_secret(payload.password, user.password_hash):
+    if not user or not user.password_hash:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="App password not set up yet.",
+        )
+    if not verify_secret(payload.password, user.password_hash):
         _record_failure(store, "step3", key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -415,12 +585,7 @@ def login_step3_verify_password(
     return {
         "authenticated": True,
         "csrf_token": csrf_token,
-        "user": {
-            "id": user.id,
-            "name": user.name,
-            "email": mask_email(user.email),
-            "username": user.username,
-        },
+        "user": _user_profile(user),
     }
 
 
@@ -578,3 +743,114 @@ def change_pin(
         )
     store.update_user_fields(user.id, {"pin_hash": hash_secret(payload.new_pin)})
     return {"message": "PIN updated."}
+
+
+@router.post("/reset/google")
+def reset_with_google(
+    payload: GoogleResetRequest, request: Request, store=Depends(get_store)
+):
+    key = _client_key(request)
+    _check_lockout(store, "otp", key)
+
+    try:
+        decoded = verify_firebase_id_token(payload.id_token)
+    except HTTPException:
+        _record_failure(store, "otp", key)
+        raise
+
+    uid = decoded["uid"]
+    email = decoded["email"].strip().lower()
+    user = store.find_user_by_firebase_uid(uid) or store.find_user_by_email(email)
+    if not user:
+        _record_failure(store, "otp", key)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="No matching account found.",
+        )
+
+    # Ensure ownership if user already has a different firebase_uid
+    if user.firebase_uid and user.firebase_uid != uid:
+        _record_failure(store, "otp", key)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Google account does not match the linked account.",
+        )
+
+    if payload.action == "reset_pin":
+        if not payload.new_pin:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="New PIN is required.",
+            )
+        store.update_user_fields(user.id, {"pin_hash": hash_secret(payload.new_pin)})
+        _clear_failures(store, "otp", key)
+        return {"message": "PIN reset successfully via Google."}
+
+    if not payload.new_password:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="New password is required.",
+        )
+    store.update_user_fields(
+        user.id, {"password_hash": hash_secret(payload.new_password)}
+    )
+    _clear_failures(store, "otp", key)
+    return {"message": "Password reset successfully via Google."}
+
+
+@router.post("/google/link")
+def link_google(
+    payload: GoogleAuthRequest,
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    verify_csrf(request)
+    decoded = verify_firebase_id_token(payload.id_token)
+    uid = decoded["uid"]
+    email = decoded["email"].strip().lower()
+    avatar_url = decoded.get("picture")
+
+    if email != user.email.strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Google account email must match your InvestTrack account email.",
+        )
+
+    existing_uid = store.find_user_by_firebase_uid(uid)
+    if existing_uid and existing_uid.id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This Google account is already linked to another user.",
+        )
+
+    updates = {"firebase_uid": uid}
+    if avatar_url:
+        updates["avatar_url"] = avatar_url
+    store.update_user_fields(user.id, updates)
+    updated = store.get_user_by_id(user.id)
+    return {"message": "Google account linked.", "user": _user_profile(updated)}
+
+
+@router.post("/google/unlink")
+def unlink_google(
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    verify_csrf(request)
+    if not user.firebase_uid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Google account is not linked.",
+        )
+    if not user.password_hash:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Set an app password before unlinking Google so you can still sign in.",
+        )
+    store.update_user_fields(
+        user.id, {"firebase_uid": None, "auth_provider": "local"}
+    )
+    updated = store.get_user_by_id(user.id)
+    return {"message": "Google account unlinked.", "user": _user_profile(updated)}

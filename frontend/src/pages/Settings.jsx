@@ -1,12 +1,15 @@
 import { useRef, useState } from "react";
-import { Download, KeyRound, Lock, Shield, Sparkles, Upload, Volume2 } from "lucide-react";
+import { Download, KeyRound, Link2, Lock, Shield, Sparkles, Unlink, Upload, Volume2 } from "lucide-react";
 import { api } from "../api/client";
 import { PasswordInput } from "../components/AuthWidgets";
+import GoogleButton from "../components/GoogleButton";
 import { useToast } from "../components/ToastContext";
 import { useScene } from "../context/SceneContext";
+import { isFirebaseConfigured, signInWithGoogle } from "../lib/firebase";
 
-export default function Settings({ user }) {
+export default function Settings({ user, onUserUpdated }) {
   const { showToast } = useToast();
+  const [providerBusy, setProviderBusy] = useState(false);
   const {
     reduceEffects,
     setReduceEffects,
@@ -119,6 +122,34 @@ export default function Settings({ user }) {
     }
   };
 
+  const handleLinkGoogle = async () => {
+    setProviderBusy(true);
+    try {
+      const idToken = await signInWithGoogle();
+      if (!idToken) return;
+      const res = await api.linkGoogle(idToken);
+      onUserUpdated?.(res.user);
+      showToast(res.message);
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setProviderBusy(false);
+    }
+  };
+
+  const handleUnlinkGoogle = async () => {
+    setProviderBusy(true);
+    try {
+      const res = await api.unlinkGoogle();
+      onUserUpdated?.(res.user);
+      showToast(res.message);
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setProviderBusy(false);
+    }
+  };
+
   return (
     <div className="page-enter">
       <div className="page-header">
@@ -182,6 +213,64 @@ export default function Settings({ user }) {
         </div>
       </div>
 
+      {/* Linked Sign-In Providers */}
+      <div className="card" style={{ marginBottom: "1.5rem" }}>
+        <div className="card-title">
+          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+            <Link2 size={16} style={{ color: "var(--highlight)" }} />
+            Linked Sign-In Providers
+          </span>
+        </div>
+        <div className="pref-grid">
+          <div className="pref-row" style={{ cursor: "default" }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>Email &amp; App Password</div>
+              <div className="text-muted" style={{ fontSize: "0.82rem" }}>
+                {user?.has_app_password
+                  ? "Configured (used for Step 3 & Backup/Restore)"
+                  : "Not set"}
+              </div>
+            </div>
+            <span className={`badge ${user?.has_app_password ? "badge-gain" : "badge-warn"}`}>
+              {user?.has_app_password ? "Active" : "Missing"}
+            </span>
+          </div>
+
+          <div className="pref-row" style={{ cursor: "default" }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>Google Account</div>
+              <div className="text-muted" style={{ fontSize: "0.82rem" }}>
+                {user?.has_google ? "Linked for Step 1 sign-in & recovery" : "Not linked"}
+              </div>
+            </div>
+            {user?.has_google ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={providerBusy || !user?.has_app_password}
+                title={
+                  !user?.has_app_password
+                    ? "Set an app password before unlinking Google"
+                    : "Unlink Google account"
+                }
+                onClick={handleUnlinkGoogle}
+              >
+                <Unlink size={14} /> Unlink
+              </button>
+            ) : (
+              <div style={{ minWidth: 180 }}>
+                <GoogleButton
+                  label="Link Google"
+                  loading={providerBusy}
+                  disabled={!isFirebaseConfigured()}
+                  onClick={handleLinkGoogle}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
       <div className="grid-2">
         <div className="card">
           <div className="card-title">
@@ -242,6 +331,64 @@ export default function Settings({ user }) {
               {pinSaving ? "Updating..." : "Update PIN"}
             </button>
           </form>
+        </div>
+      </div>
+
+      {/* Linked Sign-In Providers */}
+      <div className="card" style={{ marginBottom: "1.5rem" }}>
+        <div className="card-title">
+          <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+            <Link2 size={16} style={{ color: "var(--highlight)" }} />
+            Linked Sign-In Providers
+          </span>
+        </div>
+        <div className="pref-grid">
+          <div className="pref-row" style={{ cursor: "default" }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>Email &amp; App Password</div>
+              <div className="text-muted" style={{ fontSize: "0.82rem" }}>
+                {user?.has_app_password
+                  ? "Configured (used for Step 3 & Backup/Restore)"
+                  : "Not set"}
+              </div>
+            </div>
+            <span className={`badge ${user?.has_app_password ? "badge-gain" : "badge-warn"}`}>
+              {user?.has_app_password ? "Active" : "Missing"}
+            </span>
+          </div>
+
+          <div className="pref-row" style={{ cursor: "default" }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>Google Account</div>
+              <div className="text-muted" style={{ fontSize: "0.82rem" }}>
+                {user?.has_google ? "Linked for Step 1 sign-in & recovery" : "Not linked"}
+              </div>
+            </div>
+            {user?.has_google ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={providerBusy || !user?.has_app_password}
+                title={
+                  !user?.has_app_password
+                    ? "Set an app password before unlinking Google"
+                    : "Unlink Google account"
+                }
+                onClick={handleUnlinkGoogle}
+              >
+                <Unlink size={14} /> Unlink
+              </button>
+            ) : (
+              <div style={{ minWidth: 180 }}>
+                <GoogleButton
+                  label="Link Google"
+                  loading={providerBusy}
+                  disabled={!isFirebaseConfigured()}
+                  onClick={handleLinkGoogle}
+                />
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

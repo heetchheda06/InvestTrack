@@ -163,6 +163,37 @@ When `SMTP_HOST` is not set, 6-digit OTP codes are printed to the backend server
 
 ---
 
+## Firebase Google Sign-In Setup
+
+1. **Create / Open Firebase Project:** Go to [Firebase Console](https://console.firebase.google.com/), open your project (`investtrack-3a015`), then navigate to **Authentication → Sign-in method → Google**, enable it, and set your support email.
+2. **Add Web App & Copy Config:** Go to **Project settings → General → Your apps → Web**, copy the config values into `frontend/.env` (use [frontend/.env.example](file:///c:/Users/Heet/OneDrive/Documents/Projects/Portfolio%20tracker/frontend/.env.example) as a template — never commit `.env`).
+3. **Authorized Domains:** In **Authentication → Settings → Authorized domains**, ensure `localhost`, `127.0.0.1`, `investtrack-3a015.web.app`, and `investtrack-3a015.firebaseapp.com` are listed. Restrict your Web API key in Google Cloud Console to your domains.
+4. **Backend Service Account:** In **Project settings → Service accounts → Generate new private key**, download the JSON key.
+   - **Local:** set `FIREBASE_SERVICE_ACCOUNT_PATH=/path/to/firebase-service-account.json` (and `FIREBASE_PROJECT_ID=investtrack-3a015`).
+   - **Render:** paste the JSON contents into `FIREBASE_SERVICE_ACCOUNT_JSON` (and set `FIREBASE_PROJECT_ID=investtrack-3a015`).
+
+### Frontend Environment Variables (`frontend/.env`)
+- `VITE_API_BASE_URL` — Backend `/api` URL (e.g. `https://investtrack-67xu.onrender.com/api`)
+- `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`
+
+### Backend Environment Variables (Google Auth)
+- `FIREBASE_PROJECT_ID` — Firebase project ID (used to verify token `aud` claim)
+- `FIREBASE_SERVICE_ACCOUNT_PATH` or `FIREBASE_SERVICE_ACCOUNT_JSON` — Service account credentials for `firebase-admin`
+
+### Troubleshooting
+- **`auth/popup-blocked`:** The app automatically falls back to `signInWithRedirect` when popups are blocked or on mobile screens.
+- **`auth/unauthorized-domain`:** Add the current hostname to **Firebase Console → Authentication → Settings → Authorized domains**.
+- **`401 Invalid or expired Google sign-in token`:** Ensure `FIREBASE_PROJECT_ID` matches the frontend `VITE_FIREBASE_PROJECT_ID` and your server clock is synced.
+
+### Manual Test Checklist
+- [ ] **New Google User:** Click *Continue with Google* → save 8 recovery codes → Step 2: set 4–6 digit PIN → Step 3: create app password → lands on Dashboard with Google avatar in navbar.
+- [ ] **Returning Google User:** Click *Continue with Google* → Step 2: enter PIN → Step 3: enter app password → Dashboard.
+- [ ] **Popup Blocked / Mobile:** Block popups in browser settings → click *Continue with Google* → redirects to Google and completes Step 1 on return.
+- [ ] **Offline:** Disconnect network → click *Continue with Google* → shows friendly network error message without crashing.
+- [ ] **Logout & Link/Unlink:** Click *Log out* in navbar profile menu → clears backend session cookie and Firebase state; test *Link/Unlink Google* in Settings.
+
+---
+
 ## Future Ideas
 
 - **Live Price Fetching:** Auto-refresh stock/ETF prices (NSE/BSE via Yahoo Finance), mutual fund NAVs (AMFI), and crypto prices on a schedule or button click.

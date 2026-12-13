@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowLeftRight,
   Bell,
+  ChevronDown,
   HardDriveDownload,
   LayoutDashboard,
   Lock,
@@ -12,18 +13,21 @@ import {
   Settings as SettingsIcon,
   Sun,
   TrendingUp,
+  User,
   X,
 } from "lucide-react";
 import { api } from "../api/client";
 import { useScene } from "../context/SceneContext";
 import AlertsPanel from "./AlertsPanel";
 
-export default function Layout({ children, onLock, onLogout }) {
+export default function Layout({ children, user, onLock, onLogout }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { theme, toggleTheme } = useScene();
   const [alerts, setAlerts] = useState([]);
   const [bellOpen, setBellOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const profileRef = useRef(null);
 
   const loadAlerts = useCallback(async () => {
     try {
@@ -36,6 +40,7 @@ export default function Layout({ children, onLock, onLogout }) {
 
   useEffect(() => {
     loadAlerts();
+    setProfileOpen(false);
   }, [location.pathname, loadAlerts]);
 
   useEffect(() => {
@@ -44,10 +49,27 @@ export default function Layout({ children, onLock, onLogout }) {
     return () => window.removeEventListener("investtrack:alerts-updated", handler);
   }, [loadAlerts]);
 
+  useEffect(() => {
+    const onDocClick = (e) => {
+      if (profileRef.current && !profileRef.current.contains(e.target)) {
+        setProfileOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
+
   const hasCritical = alerts.some((a) => a.severity === "critical");
   const hasWarn = alerts.some(
     (a) => a.severity === "high" || a.severity === "medium"
   );
+
+  const initials = (user?.name || "U")
+    .split(" ")
+    .map((p) => p[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
 
   return (
     <div className="app-shell">
@@ -100,22 +122,7 @@ export default function Layout({ children, onLock, onLogout }) {
           >
             <HardDriveDownload size={16} />
           </button>
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={onLock}
-            title="Lock app (require PIN)"
-          >
-            <Lock size={14} />
-            Lock
-          </button>
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={onLogout}
-            title="Log out"
-          >
-            <LogOut size={14} />
-            Log out
-          </button>
+
           <button
             className={`btn btn-ghost bell-btn ${
               hasCritical
@@ -136,6 +143,7 @@ export default function Layout({ children, onLock, onLogout }) {
               <span className="bell-badge">{alerts.length}</span>
             )}
           </button>
+
           <button
             className="btn btn-ghost"
             onClick={toggleTheme}
@@ -144,6 +152,86 @@ export default function Layout({ children, onLock, onLogout }) {
           >
             {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
           </button>
+
+          <div className="profile-menu-wrap" ref={profileRef}>
+            <button
+              type="button"
+              className="profile-trigger"
+              onClick={() => setProfileOpen((o) => !o)}
+              aria-expanded={profileOpen}
+              aria-haspopup="menu"
+            >
+              {user?.avatar_url ? (
+                <img
+                  src={user.avatar_url}
+                  alt={user.name || "Profile"}
+                  className="profile-avatar"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <span className="profile-avatar profile-avatar-fallback">
+                  {initials}
+                </span>
+              )}
+              <span className="profile-name">{user?.name || "Account"}</span>
+              <ChevronDown size={14} />
+            </button>
+
+            {profileOpen && (
+              <div className="profile-dropdown" role="menu">
+                <div className="profile-dropdown-header">
+                  <div style={{ fontWeight: 700, fontSize: "0.9rem" }}>{user?.name}</div>
+                  <div className="text-muted" style={{ fontSize: "0.78rem" }}>
+                    {user?.email}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="profile-dropdown-item"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    navigate("/settings");
+                  }}
+                >
+                  <User size={15} /> Profile &amp; Security
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="profile-dropdown-item"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    navigate("/settings");
+                  }}
+                >
+                  <SettingsIcon size={15} /> Settings
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="profile-dropdown-item"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    onLock();
+                  }}
+                >
+                  <Lock size={15} /> Lock app
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="profile-dropdown-item text-loss"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    onLogout();
+                  }}
+                >
+                  <LogOut size={15} /> Log out
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 

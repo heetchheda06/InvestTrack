@@ -16,3 +16,7 @@ services:
         value: https://investtrack-3a015.web.app,https://investtrack-3a015.firebaseapp.com
       - key: INVESTTRACK_COOKIE_SECURE
         value: "true"
+      - key: FIREBASE_PROJECT_ID
+        value: investtrack-3a015
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false

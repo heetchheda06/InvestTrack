@@ -105,6 +105,35 @@ export const api = {
     if (data?.csrf_token) memoryCsrfToken = data.csrf_token;
     return data;
   },
+  step3SetPassword: async (payload) => {
+    const data = await request("/auth/step3/set-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (data?.csrf_token) memoryCsrfToken = data.csrf_token;
+    return data;
+  },
+  googleLogin: (idToken) =>
+    request("/auth/google", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id_token: idToken }),
+    }),
+  resetWithGoogle: (payload) =>
+    request("/auth/reset/google", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  linkGoogle: (idToken) =>
+    request("/auth/google/link", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id_token: idToken }),
+    }),
+  unlinkGoogle: () =>
+    request("/auth/google/unlink", { method: "POST" }),
   lockApp: () => request("/auth/lock", { method: "POST" }),
   logout: () => request("/auth/logout", { method: "POST" }),
   requestOtp: (payload) =>
