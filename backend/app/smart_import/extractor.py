@@ -120,6 +120,7 @@ def parse_flexible_date(val: Any) -> Optional[str]:
         "%Y-%m-%d",
         "%d/%m/%Y",
         "%d-%m-%Y",
+        "%d-%m-%y",
         "%d-%b-%Y",
         "%d-%b-%y",
         "%d %b %Y",
