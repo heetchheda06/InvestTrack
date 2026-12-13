@@ -331,16 +331,37 @@ def _get_firebase_app():
 
 def verify_firebase_id_token(id_token: str) -> dict[str, Any]:
     """
-    Verify a Firebase ID token on the server using firebase-admin.
+    Verify a Firebase ID token on the server.
+    Uses firebase-admin when a service account is configured, and falls back to
+    google.oauth2.id_token.verify_firebase_token (public certs) otherwise.
     Ensures valid signature, non-expired, matching project audience, and email_verified=True.
     """
-    from firebase_admin import auth as fb_auth
+    project_id = os.getenv("FIREBASE_PROJECT_ID", "investtrack-3a015")
+    has_service_account = bool(
+        os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON")
+        or (os.getenv("FIREBASE_SERVICE_ACCOUNT_PATH") and os.path.isfile(os.getenv("FIREBASE_SERVICE_ACCOUNT_PATH", "")))
+    )
 
     try:
-        app = _get_firebase_app()
-        decoded = fb_auth.verify_id_token(id_token, app=app)
+        if has_service_account:
+            from firebase_admin import auth as fb_auth
+
+            app = _get_firebase_app()
+            decoded = fb_auth.verify_id_token(id_token, app=app, clock_skew_seconds=10)
+        else:
+            from google.auth.transport import requests as google_requests
+            from google.oauth2 import id_token as google_id_token
+
+            decoded = google_id_token.verify_firebase_token(
+                id_token,
+                google_requests.Request(),
+                audience=project_id,
+                clock_skew_in_seconds=10,
+            )
+            if isinstance(decoded, dict) and not decoded.get("uid"):
+                decoded["uid"] = decoded.get("sub") or decoded.get("user_id")
     except Exception as exc:
-        logger.warning("Firebase ID token verification failed: %s", type(exc).__name__)
+        logger.warning("Firebase ID token verification failed: %s: %s", type(exc).__name__, exc)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired Google sign-in token.",
