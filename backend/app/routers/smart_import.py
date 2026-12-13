@@ -291,7 +291,7 @@ async def upload_files_for_smart_import(
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail=f"Upload failed: {type(exc).__name__}")
 
-    db_bind = store.db.get_bind() if hasattr(store, "db") else None
+    db_bind = store.db.get_bind() if isinstance(store, SQLStore) else None
     background_tasks.add_task(
         _process_job_files, job_id, temp_dir, file_records, pdf_password, db_bind
     )
@@ -335,7 +335,7 @@ def unlock_pdf_job(
             }
         )
 
-    db_bind = store.db.get_bind() if hasattr(store, "db") else None
+    db_bind = store.db.get_bind() if isinstance(store, SQLStore) else None
     background_tasks.add_task(
         _process_job_files, job_id, temp_dir, file_records, payload.password, db_bind
     )
