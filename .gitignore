@@ -18,4 +18,5 @@ Thumbs.db
 .env.*.local
 frontend/.env
 firebase-service-account*.json
+backend/.env
 backend/firebase-service-account*.json

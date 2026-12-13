@@ -560,19 +560,63 @@ def call_claude_for_chunk(chunk: ParsedChunk, api_key: str) -> str:
     return "\n".join(parts)
 
 
+def call_gemini_for_chunk(chunk: ParsedChunk, api_key: str) -> str:
+    import httpx
+
+    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+
+    parts: list[dict[str, Any]] = []
+    if chunk.image_b64 and chunk.image_media_type:
+        parts.append(
+            {
+                "inline_data": {
+                    "mime_type": chunk.image_media_type,
+                    "data": chunk.image_b64,
+                }
+            }
+        )
+    parts.append(
+        {
+            "text": (
+                f"File: {chunk.file_name} | Location: {chunk.location}\n"
+                f"<untrusted_document>\n{mask_sensitive_text(chunk.text)[:14000]}\n</untrusted_document>"
+            )
+        }
+    )
+
+    payload = {
+        "systemInstruction": {"parts": [{"text": _LLM_SYSTEM_PROMPT}]},
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {
+            "temperature": 0,
+            "responseMimeType": "application/json",
+        },
+    }
+    resp = httpx.post(url, json=payload, timeout=45.0)
+    resp.raise_for_status()
+    data = resp.json()
+    return data["candidates"][0]["content"]["parts"][0]["text"]
+
+
 def extract_from_chunk_with_llm_or_fallback(
     chunk: ParsedChunk,
     llm_caller=None,
 ) -> ExtractionResponse:
     """
     Extract structured investments from a ParsedChunk.
-    Uses Claude API if ANTHROPIC_API_KEY is set (or custom llm_caller in tests),
-    retrying once on malformed output before falling back to heuristic extraction.
+    Uses Claude API if ANTHROPIC_API_KEY is set, Gemini API if GEMINI_API_KEY is set
+    (or custom llm_caller in tests), retrying once on malformed output before
+    falling back to heuristic extraction.
     """
-    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    caller = llm_caller or (
-        (lambda c: call_claude_for_chunk(c, api_key)) if api_key else None
-    )
+    anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    caller = llm_caller
+    if caller is None:
+        if anthropic_key:
+            caller = lambda c: call_claude_for_chunk(c, anthropic_key)
+        elif gemini_key:
+            caller = lambda c: call_gemini_for_chunk(c, gemini_key)
 
     if caller is None:
         return _heuristic_extract_chunk(chunk)
