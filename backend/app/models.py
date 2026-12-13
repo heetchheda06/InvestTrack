@@ -73,6 +73,7 @@ class Investment(Base):
     maturity_amount_is_manual: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     tds_note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    import_batch_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
@@ -102,6 +103,7 @@ class Transaction(Base):
     price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     amount: Mapped[float] = mapped_column(Float, nullable=False)
     fees: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    import_batch_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
@@ -194,3 +196,48 @@ class AppNotice(Base):
         DateTime, server_default=func.now(), nullable=False
     )
     dismissed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class ImportJob(Base):
+    __tablename__ = "import_jobs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="uploading")
+    file_names_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    summary_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    items: Mapped[List["ImportItem"]] = relationship(
+        "ImportItem",
+        back_populates="job",
+        cascade="all, delete-orphan",
+        order_by="ImportItem.id.asc()",
+    )
+
+
+class ImportItem(Base):
+    __tablename__ = "import_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    job_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("import_jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    category: Mapped[str] = mapped_column(String(30), nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
+    action: Mapped[str] = mapped_column(String(30), nullable=False, default="create")
+    duplicate_of_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    duplicate_of_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    extracted_json: Mapped[str] = mapped_column(Text, nullable=False)
+    source_ref_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    warnings_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    needs_attention: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    job: Mapped["ImportJob"] = relationship("ImportJob", back_populates="items")

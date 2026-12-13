@@ -263,6 +263,51 @@ export const api = {
     });
   },
 
+  // Smart Import
+  uploadSmartImport: async (files, pdfPassword = "") => {
+    const form = new FormData();
+    files.forEach((f) => form.append("files", f));
+    if (pdfPassword) form.append("pdf_password", pdfPassword);
+    return request("/smart-import/upload", {
+      method: "POST",
+      body: form,
+    });
+  },
+  getSmartImportJob: (jobId) => request(`/smart-import/jobs/${jobId}`),
+  unlockSmartImportJob: (jobId, password) =>
+    request(`/smart-import/jobs/${jobId}/unlock`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    }),
+  updateSmartImportItem: (itemId, payload) =>
+    request(`/smart-import/items/${itemId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  commitSmartImportJob: (jobId, itemIds) =>
+    request(`/smart-import/jobs/${jobId}/commit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item_ids: itemIds }),
+    }),
+  undoSmartImportBatch: (batchId) =>
+    request(`/smart-import/batches/${batchId}/undo`, { method: "POST" }),
+  downloadSmartImportTemplate: async () => {
+    const res = await fetch(`${BASE_URL}/smart-import/template`, {
+      credentials: "include",
+    });
+    if (!res.ok) throw new Error(`Template download failed (${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "investtrack_smart_import_template.xlsx";
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+
   downloadTransactionsCsv: async () => {
     const res = await fetch(`${BASE_URL}/data/transactions/csv`, {
       credentials: "include",

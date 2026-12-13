@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Edit2, IndianRupee, Pause, Play, Plus, Search, Trash2, Wallet } from "lucide-react";
+import { Edit2, IndianRupee, Pause, Play, Plus, Search, Sparkles, Trash2, Wallet } from "lucide-react";
 import { api } from "../api/client";
 import { AssetAvatar, AssetIcon, AssetTypeBadge } from "../components/AssetBadge";
 import ConfirmModal from "../components/ConfirmModal";
@@ -209,15 +209,23 @@ export default function Investments() {
             Manage all your holdings across asset classes
           </p>
         </div>
-        <button
-          className="btn btn-primary"
-          onClick={() => {
-            setEditing(null);
-            setModalOpen(true);
-          }}
-        >
-          <Plus size={16} /> Add Investment
-        </button>
+        <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
+          <button
+            className="btn btn-secondary"
+            onClick={() => navigate("/smart-import")}
+          >
+            <Sparkles size={16} /> Smart Import
+          </button>
+          <button
+            className="btn btn-primary"
+            onClick={() => {
+              setEditing(null);
+              setModalOpen(true);
+            }}
+          >
+            <Plus size={16} /> Add Investment
+          </button>
+        </div>
       </div>
 
       {error && <div className="alert-banner alert-error">{error}</div>}

@@ -13,6 +13,7 @@ import InvestmentDetail from "./pages/InvestmentDetail";
 import Investments from "./pages/Investments";
 import LoginFlow from "./pages/LoginFlow";
 import Settings from "./pages/Settings";
+import SmartImport from "./pages/SmartImport";
 import Transactions from "./pages/Transactions";
 
 const ThreeBackground = lazy(() => import("./three/ThreeBackground"));
@@ -46,6 +47,7 @@ function AnimatedRoutes({ user, onUserUpdated }) {
           <Route path="/investments" element={<Investments />} />
           <Route path="/investments/:id" element={<InvestmentDetail />} />
           <Route path="/transactions" element={<Transactions />} />
+          <Route path="/smart-import" element={<SmartImport />} />
           <Route path="/settings" element={<Settings user={user} onUserUpdated={onUserUpdated} />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

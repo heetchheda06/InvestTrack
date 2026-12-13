@@ -15,6 +15,8 @@ from .models import (
     AlertState,
     AppNotice,
     AuthAttempt,
+    ImportItem,
+    ImportJob,
     Investment,
     OtpCode,
     RecoveryCode,
@@ -440,6 +442,73 @@ class SQLStore:
         notice.dismissed_at = datetime.now(timezone.utc).replace(tzinfo=None)
         self.db.commit()
         return True
+
+    # --- Smart Import ---
+    def create_import_job(
+        self,
+        job_id: str,
+        status: str,
+        file_names_json: str,
+        expires_at: datetime,
+    ) -> ImportJob:
+        job = ImportJob(
+            id=job_id,
+            status=status,
+            file_names_json=file_names_json,
+            expires_at=expires_at,
+        )
+        self.db.add(job)
+        self.db.commit()
+        return self.get_import_job(job_id)
+
+    def get_import_job(self, job_id: str) -> Optional[ImportJob]:
+        return (
+            self.db.query(ImportJob)
+            .options(selectinload(ImportJob.items))
+            .filter(ImportJob.id == job_id)
+            .first()
+        )
+
+    def update_import_job(self, job_id: str, updates: dict[str, Any]) -> Optional[ImportJob]:
+        job = self.db.query(ImportJob).filter(ImportJob.id == job_id).first()
+        if not job:
+            return None
+        for k, v in updates.items():
+            setattr(job, k, v)
+        self.db.commit()
+        return self.get_import_job(job_id)
+
+    def replace_import_items(self, job_id: str, items: list[dict[str, Any]]) -> list[ImportItem]:
+        self.db.query(ImportItem).filter(ImportItem.job_id == job_id).delete()
+        for item_data in items:
+            self.db.add(ImportItem(job_id=job_id, **item_data))
+        self.db.commit()
+        job = self.get_import_job(job_id)
+        return job.items if job else []
+
+    def update_import_item(self, item_id: int, updates: dict[str, Any]) -> Optional[ImportItem]:
+        item = self.db.query(ImportItem).filter(ImportItem.id == item_id).first()
+        if not item:
+            return None
+        for k, v in updates.items():
+            setattr(item, k, v)
+        self.db.commit()
+        self.db.refresh(item)
+        return item
+
+    def undo_import_batch(self, batch_id: str) -> dict[str, int]:
+        tx_deleted = (
+            self.db.query(Transaction)
+            .filter(Transaction.import_batch_id == batch_id)
+            .delete(synchronize_session=False)
+        )
+        inv_deleted = (
+            self.db.query(Investment)
+            .filter(Investment.import_batch_id == batch_id)
+            .delete(synchronize_session=False)
+        )
+        self.db.commit()
+        return {"deleted_investments": inv_deleted, "deleted_transactions": tx_deleted}
 
 
 # --- MongoDB Store ---
@@ -978,6 +1047,108 @@ class MongoStore:
             {"id": notice_id}, {"$set": {"dismissed_at": _utc_now()}}
         )
         return res.matched_count > 0
+
+    # --- Smart Import ---
+    def create_import_job(
+        self,
+        job_id: str,
+        status: str,
+        file_names_json: str,
+        expires_at: datetime,
+    ) -> SimpleNamespace:
+        now = _utc_now()
+        doc = {
+            "id": job_id,
+            "status": status,
+            "file_names_json": file_names_json,
+            "summary_json": None,
+            "error_message": None,
+            "created_at": now,
+            "updated_at": now,
+            "expires_at": expires_at,
+        }
+        self.db["import_jobs"].insert_one(doc)
+        return self.get_import_job(job_id)
+
+    def get_import_job(self, job_id: str) -> Optional[SimpleNamespace]:
+        doc = self.db["import_jobs"].find_one({"id": job_id})
+        if not doc:
+            return None
+        item_docs = list(self.db["import_items"].find({"job_id": job_id}).sort("id", 1))
+        items = [
+            SimpleNamespace(
+                id=d["id"],
+                job_id=d["job_id"],
+                category=d["category"],
+                confidence=d["confidence"],
+                status=d["status"],
+                action=d["action"],
+                duplicate_of_id=d.get("duplicate_of_id"),
+                duplicate_of_name=d.get("duplicate_of_name"),
+                extracted_json=d["extracted_json"],
+                source_ref_json=d.get("source_ref_json", "{}"),
+                warnings_json=d.get("warnings_json", "[]"),
+                needs_attention=bool(d.get("needs_attention", False)),
+            )
+            for d in item_docs
+        ]
+        return SimpleNamespace(
+            id=doc["id"],
+            status=doc["status"],
+            file_names_json=doc["file_names_json"],
+            summary_json=doc.get("summary_json"),
+            error_message=doc.get("error_message"),
+            created_at=_to_dt(doc.get("created_at")) or _utc_now(),
+            updated_at=_to_dt(doc.get("updated_at")) or _utc_now(),
+            expires_at=_to_dt(doc.get("expires_at")) or _utc_now(),
+            items=items,
+        )
+
+    def update_import_job(self, job_id: str, updates: dict[str, Any]) -> Optional[SimpleNamespace]:
+        upd = dict(updates)
+        upd["updated_at"] = _utc_now()
+        res = self.db["import_jobs"].update_one({"id": job_id}, {"$set": upd})
+        if res.matched_count == 0:
+            return None
+        return self.get_import_job(job_id)
+
+    def replace_import_items(self, job_id: str, items: list[dict[str, Any]]) -> list[SimpleNamespace]:
+        self.db["import_items"].delete_many({"job_id": job_id})
+        for item_data in items:
+            doc = dict(item_data)
+            doc["id"] = self._next_id("import_items")
+            doc["job_id"] = job_id
+            self.db["import_items"].insert_one(doc)
+        job = self.get_import_job(job_id)
+        return job.items if job else []
+
+    def update_import_item(self, item_id: int, updates: dict[str, Any]) -> Optional[SimpleNamespace]:
+        res = self.db["import_items"].update_one({"id": item_id}, {"$set": dict(updates)})
+        if res.matched_count == 0:
+            return None
+        d = self.db["import_items"].find_one({"id": item_id})
+        return SimpleNamespace(
+            id=d["id"],
+            job_id=d["job_id"],
+            category=d["category"],
+            confidence=d["confidence"],
+            status=d["status"],
+            action=d["action"],
+            duplicate_of_id=d.get("duplicate_of_id"),
+            duplicate_of_name=d.get("duplicate_of_name"),
+            extracted_json=d["extracted_json"],
+            source_ref_json=d.get("source_ref_json", "{}"),
+            warnings_json=d.get("warnings_json", "[]"),
+            needs_attention=bool(d.get("needs_attention", False)),
+        )
+
+    def undo_import_batch(self, batch_id: str) -> dict[str, int]:
+        tx_res = self.db["transactions"].delete_many({"import_batch_id": batch_id})
+        inv_res = self.db["investments"].delete_many({"import_batch_id": batch_id})
+        return {
+            "deleted_investments": int(inv_res.deleted_count),
+            "deleted_transactions": int(tx_res.deleted_count),
+        }
 
 
 def get_store(db: Session = Depends(get_db)):

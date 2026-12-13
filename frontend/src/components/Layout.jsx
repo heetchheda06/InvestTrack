@@ -11,6 +11,7 @@ import {
   Moon,
   PieChart,
   Settings as SettingsIcon,
+  Sparkles,
   Sun,
   TrendingUp,
   User,
@@ -103,6 +104,13 @@ export default function Layout({ children, user, onLock, onLogout }) {
           >
             <ArrowLeftRight size={16} />
             Transactions
+          </NavLink>
+          <NavLink
+            to="/smart-import"
+            className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}
+          >
+            <Sparkles size={16} />
+            Smart Import
           </NavLink>
           <NavLink
             to="/settings"

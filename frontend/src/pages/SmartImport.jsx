@@ -1,0 +1,904 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  Eye,
+  FileSpreadsheet,
+  Lock,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+  X,
+} from "lucide-react";
+import { api } from "../api/client";
+import { AssetTypeBadge } from "../components/AssetBadge";
+import { useToast } from "../components/ToastContext";
+import { ASSET_TYPES, ASSET_TYPE_MAP, formatINR } from "../utils/format";
+
+const ACCEPTED_EXTS = ".xlsx,.xls,.csv,.pdf,.docx,.doc,.txt,.png,.jpg,.jpeg";
+const MAX_FILES = 10;
+const MAX_SIZE_BYTES = 20 * 1024 * 1024;
+
+const PROGRESS_STEPS = [
+  { key: "uploading", label: "Uploading" },
+  { key: "reading", label: "Reading" },
+  { key: "extracting", label: "Extracting" },
+  { key: "categorising", label: "Categorising" },
+  { key: "ready", label: "Ready for review" },
+];
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function ConfidenceBadge({ score }) {
+  const pct = Math.round((score || 0) * 100);
+  const cls =
+    score >= 0.85 ? "badge-gain" : score >= 0.6 ? "badge-warn" : "badge-loss";
+  return <span className={`badge ${cls}`}>{pct}% conf</span>;
+}
+
+export default function SmartImport() {
+  const { showToast } = useToast();
+  const inputRef = useRef(null);
+
+  const [files, setFiles] = useState([]);
+  const [dragOver, setDragOver] = useState(false);
+  const [aiConsent, setAiConsent] = useState(
+    () => localStorage.getItem("investtrack_ai_consent") === "1"
+  );
+  const [error, setError] = useState("");
+  const [job, setJob] = useState(null);
+  const [scanning, setScanning] = useState(false);
+  const [pdfPassword, setPdfPassword] = useState("");
+  const [unlocking, setUnlocking] = useState(false);
+
+  const [activeTab, setActiveTab] = useState("needs_attention");
+  const [selectedIds, setSelectedIds] = useState(new Set());
+  const [sourceModal, setSourceModal] = useState(null);
+  const [committing, setCommitting] = useState(false);
+  const [commitResult, setCommitResult] = useState(null);
+  const [undoing, setUndoing] = useState(false);
+
+  const handleAddFiles = (incomingList) => {
+    setError("");
+    const incoming = Array.from(incomingList || []);
+    const next = [...files];
+    for (const f of incoming) {
+      if (next.length >= MAX_FILES) {
+        setError(`Maximum ${MAX_FILES} files allowed per batch.`);
+        break;
+      }
+      if (f.size > MAX_SIZE_BYTES) {
+        setError(`"${f.name}" exceeds the 20 MB limit.`);
+        continue;
+      }
+      if (!next.some((existing) => existing.name === f.name && existing.size === f.size)) {
+        next.push(f);
+      }
+    }
+    setFiles(next);
+  };
+
+  const removeFile = (idx) => {
+    setFiles((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  // Poll active job status
+  useEffect(() => {
+    if (!job || ["ready", "needs_password", "imported", "failed", "undone"].includes(job.status)) {
+      return;
+    }
+    const timer = setInterval(async () => {
+      try {
+        const updated = await api.getSmartImportJob(job.id);
+        setJob(updated);
+        if (updated.status === "ready") {
+          setScanning(false);
+          const readyIds = new Set(
+            (updated.items || []).filter((i) => !i.needs_attention).map((i) => i.id)
+          );
+          setSelectedIds(
+            readyIds.size > 0
+              ? readyIds
+              : new Set((updated.items || []).map((i) => i.id))
+          );
+          const hasAttention = (updated.items || []).some((i) => i.needs_attention);
+          setActiveTab(hasAttention ? "needs_attention" : ASSET_TYPES[0].value);
+        } else if (updated.status === "needs_password" || updated.status === "failed") {
+          setScanning(false);
+        }
+      } catch (err) {
+        setError(err.message);
+        setScanning(false);
+      }
+    }, 800);
+    return () => clearInterval(timer);
+  }, [job]);
+
+  const handleScan = async () => {
+    if (!files.length) {
+      setError("Please add at least one file.");
+      return;
+    }
+    if (!aiConsent) {
+      setError("Please confirm AI processing consent before scanning.");
+      return;
+    }
+    localStorage.setItem("investtrack_ai_consent", "1");
+    setError("");
+    setCommitResult(null);
+    setScanning(true);
+    try {
+      const res = await api.uploadSmartImport(files);
+      const initialJob = await api.getSmartImportJob(res.job_id);
+      setJob(initialJob);
+    } catch (err) {
+      setError(err.message);
+      setScanning(false);
+    }
+  };
+
+  const handleUnlockPdf = async (e) => {
+    e.preventDefault();
+    if (!job || !pdfPassword) return;
+    setUnlocking(true);
+    setError("");
+    try {
+      await api.unlockSmartImportJob(job.id, pdfPassword);
+      setPdfPassword("");
+      setScanning(true);
+      const updated = await api.getSmartImportJob(job.id);
+      setJob(updated);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
+  const handleItemPatch = async (itemId, patch) => {
+    try {
+      await api.updateSmartImportItem(itemId, patch);
+      setJob((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          items: prev.items.map((it) => {
+            if (it.id !== itemId) return it;
+            return {
+              ...it,
+              category: patch.category ?? it.category,
+              action: patch.action ?? it.action,
+              extracted: patch.extracted ?? it.extracted,
+            };
+          }),
+        };
+      });
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleSelectHighConfidence = () => {
+    if (!job?.items) return;
+    setSelectedIds(
+      new Set(job.items.filter((i) => i.confidence >= 0.85).map((i) => i.id))
+    );
+  };
+
+  const handleCommit = async () => {
+    if (!job) return;
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) {
+      setError("Select at least one item to import.");
+      return;
+    }
+    setCommitting(true);
+    setError("");
+    try {
+      const res = await api.commitSmartImportJob(job.id, ids);
+      setCommitResult(res);
+      showToast(`Imported ${res.created_investments + res.updated_investments} investments!`);
+      window.dispatchEvent(new Event("investtrack:alerts-updated"));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const handleUndo = async () => {
+    if (!commitResult?.batch_id) return;
+    setUndoing(true);
+    try {
+      const res = await api.undoSmartImportBatch(commitResult.batch_id);
+      showToast(
+        `Import undone: removed ${res.deleted_investments} investment(s) and ${res.deleted_transactions} transaction(s).`
+      );
+      setCommitResult(null);
+      setJob(null);
+      setFiles([]);
+      window.dispatchEvent(new Event("investtrack:alerts-updated"));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setUndoing(false);
+    }
+  };
+
+  const tabCounts = useMemo(() => {
+    const items = job?.items || [];
+    const counts = {
+      needs_attention: items.filter((i) => i.needs_attention).length,
+    };
+    for (const t of ASSET_TYPES) {
+      counts[t.value] = items.filter((i) => i.category === t.value).length;
+    }
+    return counts;
+  }, [job]);
+
+  const visibleItems = useMemo(() => {
+    const items = job?.items || [];
+    if (activeTab === "needs_attention") {
+      return items.filter((i) => i.needs_attention);
+    }
+    return items.filter((i) => i.category === activeTab);
+  }, [job, activeTab]);
+
+  const currentStepIdx = job
+    ? PROGRESS_STEPS.findIndex((s) => s.key === job.status)
+    : -1;
+
+  return (
+    <div className="page-enter">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title" style={{ display: "flex", alignItems: "center", gap: "0.55rem" }}>
+            <Sparkles size={24} style={{ color: "var(--highlight)" }} />
+            Smart Import
+          </h1>
+          <p className="page-subtitle">
+            Upload broker statements, Excel/CSV, PDFs, Word docs, or screenshots — review before saving
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => api.downloadSmartImportTemplate()}
+        >
+          <Download size={16} /> Download Template (.xlsx)
+        </button>
+      </div>
+
+      {error && <div className="alert-banner alert-error">{error}</div>}
+
+      {/* Success / Undo Banner */}
+      {commitResult && (
+        <div className="card glow-panel" style={{ marginBottom: "1.5rem" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "1rem", flexWrap: "wrap" }}>
+            <div>
+              <h3 style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.4rem" }}>
+                <CheckCircle2 size={20} style={{ color: "var(--gain)" }} />
+                Import Complete
+              </h3>
+              <p className="text-muted" style={{ fontSize: "0.9rem", marginBottom: "0.75rem" }}>
+                Created <strong>{commitResult.created_investments}</strong> investment(s), updated{" "}
+                <strong>{commitResult.updated_investments}</strong>, and recorded{" "}
+                <strong>{commitResult.created_transactions}</strong> transaction(s).
+              </p>
+              <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                {Object.entries(commitResult.by_category || {}).map(([cat, count]) => (
+                  <Link
+                    key={cat}
+                    to={`/investments?type=${cat}`}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    View {ASSET_TYPE_MAP[cat]?.label || cat} ({count}) →
+                  </Link>
+                ))}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={undoing}
+              onClick={handleUndo}
+            >
+              <RotateCcw size={15} /> {undoing ? "Undoing..." : "Undo this import (24h)"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Upload Card */}
+      {(!job || job.status !== "ready") && !commitResult && (
+        <div className="card" style={{ marginBottom: "1.5rem" }}>
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              handleAddFiles(e.dataTransfer.files);
+            }}
+            onClick={() => inputRef.current?.click()}
+            style={{
+              border: `2px dashed ${dragOver ? "var(--primary)" : "var(--border)"}`,
+              background: dragOver ? "var(--primary-soft)" : "var(--surface-2)",
+              borderRadius: "var(--radius)",
+              padding: "2.25rem 1.25rem",
+              textAlign: "center",
+              cursor: "pointer",
+              transition: "all 0.2s ease",
+            }}
+          >
+            <Upload size={30} style={{ color: "var(--primary)", marginBottom: "0.6rem" }} />
+            <div style={{ fontWeight: 700, fontSize: "1.02rem", marginBottom: "0.25rem" }}>
+              Drag &amp; drop investment files here, or click to browse
+            </div>
+            <div className="text-muted" style={{ fontSize: "0.85rem" }}>
+              Supports .xlsx, .xls, .csv, .pdf (text &amp; scanned), .docx, .doc, .txt, .png, .jpg · Max 10 files (20 MB each)
+            </div>
+            <input
+              ref={inputRef}
+              type="file"
+              multiple
+              accept={ACCEPTED_EXTS}
+              style={{ display: "none" }}
+              onChange={(e) => handleAddFiles(e.target.files)}
+            />
+          </div>
+
+          {/* File Chips */}
+          {files.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "1rem" }}>
+              {files.map((f, idx) => (
+                <div
+                  key={`${f.name}-${f.size}`}
+                  className="badge badge-neutral"
+                  style={{
+                    padding: "0.45rem 0.7rem",
+                    gap: "0.45rem",
+                    fontSize: "0.84rem",
+                  }}
+                >
+                  <FileSpreadsheet size={14} />
+                  <span>{f.name}</span>
+                  <span className="text-muted">({formatBytes(f.size)})</span>
+                  <button
+                    type="button"
+                    onClick={() => removeFile(idx)}
+                    aria-label={`Remove ${f.name}`}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "inherit",
+                      cursor: "pointer",
+                      padding: 0,
+                      display: "inline-flex",
+                    }}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Consent & Privacy */}
+          <div
+            style={{
+              marginTop: "1rem",
+              padding: "0.85rem 1rem",
+              borderRadius: "var(--radius-sm)",
+              background: "var(--surface-2)",
+              border: "1px solid var(--border)",
+              display: "grid",
+              gap: "0.55rem",
+              fontSize: "0.85rem",
+            }}
+          >
+            <label style={{ display: "flex", alignItems: "flex-start", gap: "0.55rem", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={aiConsent}
+                onChange={(e) => setAiConsent(e.target.checked)}
+                style={{ marginTop: 3 }}
+              />
+              <span>
+                I understand that extracted document content (with PAN, Aadhaar, and account numbers masked) is sent to an AI service for extraction and categorisation.
+              </span>
+            </label>
+            <div className="text-muted" style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.8rem" }}>
+              <ShieldCheck size={15} style={{ color: "var(--gain)" }} />
+              Your files are processed to extract investment details and are deleted right after import.
+            </div>
+          </div>
+
+          <div style={{ marginTop: "1rem", display: "flex", justifyContent: "flex-end", gap: "0.75rem" }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={scanning || files.length === 0}
+              onClick={handleScan}
+            >
+              <Sparkles size={16} /> {scanning ? "Scanning..." : "Scan with AI"}
+            </button>
+          </div>
+
+          {/* Progress Stepper */}
+          {job && (
+            <div style={{ marginTop: "1.25rem", paddingTop: "1rem", borderTop: "1px solid var(--border)" }}>
+              <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
+                {PROGRESS_STEPS.map((st, idx) => {
+                  const done = currentStepIdx > idx || job.status === "ready";
+                  const active = currentStepIdx === idx;
+                  return (
+                    <span
+                      key={st.key}
+                      className={`badge ${
+                        done ? "badge-gain" : active ? "badge-warn" : "badge-neutral"
+                      }`}
+                    >
+                      {st.label}
+                    </span>
+                  );
+                })}
+              </div>
+
+              {job.status === "needs_password" && (
+                <form
+                  onSubmit={handleUnlockPdf}
+                  style={{
+                    display: "flex",
+                    gap: "0.6rem",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    padding: "0.85rem",
+                    borderRadius: "var(--radius-sm)",
+                    background: "var(--warn-soft)",
+                  }}
+                >
+                  <Lock size={16} style={{ color: "var(--warn)" }} />
+                  <span style={{ fontSize: "0.88rem" }}>
+                    {job.error_message || "PDF is password-protected."}
+                  </span>
+                  <input
+                    type="password"
+                    className="input"
+                    placeholder="Enter PDF password"
+                    value={pdfPassword}
+                    onChange={(e) => setPdfPassword(e.target.value)}
+                    style={{ maxWidth: 220 }}
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={unlocking}>
+                    {unlocking ? "Unlocking..." : "Unlock & Scan"}
+                  </button>
+                </form>
+              )}
+
+              {job.status === "failed" && (
+                <div className="alert-banner alert-error">
+                  {job.error_message || "Unable to extract items from uploaded files."}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Review Screen */}
+      {job?.status === "ready" && !commitResult && (
+        <div>
+          {/* Summary Bar */}
+          <div
+            className="card"
+            style={{
+              marginBottom: "1rem",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "1rem",
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 700, fontSize: "1.02rem" }}>
+                {job.summary?.total_found ?? job.items.length} items found ·{" "}
+                <span className="text-gain">{job.summary?.ready ?? 0} ready</span> ·{" "}
+                <span style={{ color: "var(--warn)" }}>{job.summary?.needs_review ?? 0} need review</span>
+              </div>
+              <div className="text-muted" style={{ fontSize: "0.82rem" }}>
+                Detected: {(job.summary?.document_types || []).join(", ") || "statement"} · Nothing is saved until you click Import Selected
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleSelectHighConfidence}
+              >
+                Select all high-confidence
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setJob(null);
+                  setFiles([]);
+                }}
+              >
+                Start Over
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={committing || selectedIds.size === 0}
+                onClick={handleCommit}
+              >
+                {committing ? "Importing..." : `Import Selected (${selectedIds.size})`}
+              </button>
+            </div>
+          </div>
+
+          {/* Category Review Tabs */}
+          <div className="asset-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "needs_attention"}
+              className={`asset-tab ${activeTab === "needs_attention" ? "active" : ""}`}
+              onClick={() => setActiveTab("needs_attention")}
+            >
+              <span className="asset-tab-content">
+                <AlertTriangle size={14} />
+                <span>Needs attention</span>
+                <span className="asset-tab-count">{tabCounts.needs_attention}</span>
+              </span>
+            </button>
+            {ASSET_TYPES.map((t) => (
+              <button
+                key={t.value}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === t.value}
+                className={`asset-tab ${activeTab === t.value ? "active" : ""}`}
+                style={{ "--tab-accent": t.color, "--tab-accent-soft": t.soft }}
+                onClick={() => setActiveTab(t.value)}
+              >
+                <span className="asset-tab-content">
+                  <span>{t.label}</span>
+                  <span className="asset-tab-count">{tabCounts[t.value] || 0}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {/* Editable Items */}
+          {visibleItems.length === 0 ? (
+            <div className="empty-state">
+              <h3>No items in this tab</h3>
+              <p>Switch tabs to review other extracted holdings.</p>
+            </div>
+          ) : (
+            <div style={{ display: "grid", gap: "0.75rem" }}>
+              {visibleItems.map((it) => {
+                const ext = it.extracted || {};
+                const checked = selectedIds.has(it.id);
+                return (
+                  <div
+                    key={it.id}
+                    className="card"
+                    style={{
+                      borderLeft: it.needs_attention
+                        ? "4px solid var(--warn)"
+                        : "4px solid var(--gain)",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "flex-start",
+                        gap: "0.75rem",
+                        flexWrap: "wrap",
+                        marginBottom: "0.75rem",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            const next = new Set(selectedIds);
+                            if (e.target.checked) next.add(it.id);
+                            else next.delete(it.id);
+                            setSelectedIds(next);
+                          }}
+                        />
+                        <AssetTypeBadge assetType={it.category} />
+                        <ConfidenceBadge score={it.confidence} />
+                        {it.masked_identifier && (
+                          <span className="badge badge-neutral">{it.masked_identifier}</span>
+                        )}
+                        {it.duplicate_of_name && (
+                          <span className="badge badge-warn">
+                            Duplicate of {it.duplicate_of_name}
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                        <select
+                          className="select"
+                          style={{ padding: "0.3rem 0.6rem", fontSize: "0.82rem" }}
+                          value={it.category}
+                          onChange={(e) =>
+                            handleItemPatch(it.id, { category: e.target.value })
+                          }
+                        >
+                          {ASSET_TYPES.map((t) => (
+                            <option key={t.value} value={t.value}>
+                              {t.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <select
+                          className="select"
+                          style={{ padding: "0.3rem 0.6rem", fontSize: "0.82rem" }}
+                          value={it.action}
+                          onChange={(e) =>
+                            handleItemPatch(it.id, { action: e.target.value })
+                          }
+                        >
+                          <option value="create">Create new</option>
+                          {it.duplicate_of_id && <option value="merge">Merge transactions</option>}
+                          {it.duplicate_of_id && <option value="update">Update existing</option>}
+                          <option value="skip">Skip</option>
+                        </select>
+
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setSourceModal(it.source_ref)}
+                        >
+                          <Eye size={14} /> View source
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="form-grid">
+                      <div className="form-group">
+                        <label className="form-label">Name</label>
+                        <input
+                          className="input"
+                          value={ext.name || ""}
+                          onChange={(e) =>
+                            handleItemPatch(it.id, {
+                              extracted: { ...ext, name: e.target.value },
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label">Platform / Bank / AMC</label>
+                        <input
+                          className="input"
+                          value={ext.platform || ""}
+                          onChange={(e) =>
+                            handleItemPatch(it.id, {
+                              extracted: { ...ext, platform: e.target.value },
+                            })
+                          }
+                        />
+                      </div>
+
+                      {it.category === "stock_etf" && (
+                        <>
+                          <div className="form-group">
+                            <label className="form-label">Quantity</label>
+                            <input
+                              className="input"
+                              type="number"
+                              value={ext.quantity ?? ""}
+                              onChange={(e) =>
+                                handleItemPatch(it.id, {
+                                  extracted: { ...ext, quantity: Number(e.target.value) },
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="form-group">
+                            <label className="form-label">Avg Buy Price (₹)</label>
+                            <input
+                              className="input"
+                              type="number"
+                              value={ext.avg_buy_price ?? ""}
+                              onChange={(e) =>
+                                handleItemPatch(it.id, {
+                                  extracted: { ...ext, avg_buy_price: Number(e.target.value) },
+                                })
+                              }
+                            />
+                          </div>
+                        </>
+                      )}
+
+                      {it.category === "mutual_fund" && (
+                        <>
+                          <div className="form-group">
+                            <label className="form-label">Invested Amount (₹)</label>
+                            <input
+                              className="input"
+                              type="number"
+                              value={ext.invested_amount ?? ""}
+                              onChange={(e) =>
+                                handleItemPatch(it.id, {
+                                  extracted: { ...ext, invested_amount: Number(e.target.value) },
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="form-group">
+                            <label className="form-label">Current Value (₹)</label>
+                            <input
+                              className="input"
+                              type="number"
+                              value={ext.current_value ?? ""}
+                              onChange={(e) =>
+                                handleItemPatch(it.id, {
+                                  extracted: { ...ext, current_value: Number(e.target.value) },
+                                })
+                              }
+                            />
+                          </div>
+                        </>
+                      )}
+
+                      {it.category === "fd" && (
+                        <>
+                          <div className="form-group">
+                            <label className="form-label">Principal (₹)</label>
+                            <input
+                              className="input"
+                              type="number"
+                              value={ext.principal_amount ?? ""}
+                              onChange={(e) =>
+                                handleItemPatch(it.id, {
+                                  extracted: { ...ext, principal_amount: Number(e.target.value) },
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="form-group">
+                            <label className="form-label">Interest Rate (%)</label>
+                            <input
+                              className="input"
+                              type="number"
+                              step="0.01"
+                              value={ext.interest_rate ?? ""}
+                              onChange={(e) =>
+                                handleItemPatch(it.id, {
+                                  extracted: { ...ext, interest_rate: Number(e.target.value) },
+                                })
+                              }
+                            />
+                          </div>
+                        </>
+                      )}
+
+                      {it.category === "lic" && (
+                        <>
+                          <div className="form-group">
+                            <label className="form-label">Premium (₹)</label>
+                            <input
+                              className="input"
+                              type="number"
+                              value={ext.premium_amount ?? ""}
+                              onChange={(e) =>
+                                handleItemPatch(it.id, {
+                                  extracted: { ...ext, premium_amount: Number(e.target.value) },
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="form-group">
+                            <label className="form-label">Sum Assured (₹)</label>
+                            <input
+                              className="input"
+                              type="number"
+                              value={ext.sum_assured ?? ""}
+                              onChange={(e) =>
+                                handleItemPatch(it.id, {
+                                  extracted: { ...ext, sum_assured: Number(e.target.value) },
+                                })
+                              }
+                            />
+                          </div>
+                        </>
+                      )}
+
+                      {it.category === "other" && (
+                        <div className="form-group">
+                          <label className="form-label">Current Value (₹)</label>
+                          <input
+                            className="input"
+                            type="number"
+                            value={ext.current_value ?? ""}
+                            onChange={(e) =>
+                              handleItemPatch(it.id, {
+                                extracted: { ...ext, current_value: Number(e.target.value) },
+                              })
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {it.warnings?.length > 0 && (
+                      <div style={{ marginTop: "0.65rem", display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                        {it.warnings.map((w, idx) => (
+                          <span key={idx} className="badge badge-warn">
+                            <AlertTriangle size={12} /> {w}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {ext.transactions?.length > 0 && (
+                      <div className="text-muted" style={{ marginTop: "0.5rem", fontSize: "0.8rem" }}>
+                        Detected {ext.transactions.length} transaction(s), e.g.{" "}
+                        {ext.transactions[0].type} {formatINR(ext.transactions[0].amount)} on {ext.transactions[0].date || "today"}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* View Source Modal */}
+      {sourceModal && (
+        <div className="modal-backdrop" onClick={() => setSourceModal(null)}>
+          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 className="modal-title">Source Reference</h3>
+              <button className="btn btn-ghost btn-sm" onClick={() => setSourceModal(null)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div style={{ fontSize: "0.88rem", marginBottom: "0.75rem" }}>
+              <strong>File:</strong> {sourceModal.file} · <strong>Location:</strong> {sourceModal.location}
+            </div>
+            <pre
+              style={{
+                whiteSpace: "pre-wrap",
+                background: "var(--surface-2)",
+                padding: "0.85rem",
+                borderRadius: "var(--radius-sm)",
+                border: "1px solid var(--border)",
+                fontSize: "0.82rem",
+                maxHeight: 280,
+                overflow: "auto",
+              }}
+            >
+              {sourceModal.snippet || "No preview snippet available."}
+            </pre>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

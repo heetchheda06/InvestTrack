@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import event, text
 
 from .database import Base, SessionLocal, engine
-from .routers import alerts, auth, data, investments, portfolio, transactions
+from .routers import alerts, auth, data, investments, portfolio, smart_import, transactions
 from .security import require_authenticated_session
 from .store import MongoStore, SQLStore
 
@@ -56,12 +56,19 @@ def _ensure_sqlite_columns():
             "maturity_amount": "FLOAT",
             "maturity_amount_is_manual": "BOOLEAN NOT NULL DEFAULT 0",
             "tds_note": "VARCHAR(500)",
+            "import_batch_id": "VARCHAR(64)",
         }
         for col_name, col_type in new_inv_cols.items():
             if col_name not in cols:
                 conn.execute(
                     text(f"ALTER TABLE investments ADD COLUMN {col_name} {col_type}")
                 )
+        tx_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(transactions)")).fetchall()
+        }
+        if tx_cols and "import_batch_id" not in tx_cols:
+            conn.execute(text("ALTER TABLE transactions ADD COLUMN import_batch_id VARCHAR(64)"))
         user_cols = {
             row[1]
             for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()
@@ -156,6 +163,7 @@ app.include_router(transactions.router, dependencies=protected)
 app.include_router(portfolio.router, dependencies=protected)
 app.include_router(alerts.router, dependencies=protected)
 app.include_router(data.router, dependencies=protected)
+app.include_router(smart_import.router, dependencies=protected)
 
 # Serve built frontend if present (one-command production run)
 FRONTEND_DIST = os.path.abspath(
