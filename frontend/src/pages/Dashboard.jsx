@@ -47,6 +47,73 @@ import {
 
 const PortfolioHero3D = lazy(() => import("../three/PortfolioHero3D"));
 
+function LazyPortfolio3DSection({ summary, allocation, gainers, losers }) {
+  const hostRef = useRef(null);
+  const [enteredView, setEnteredView] = useState(false);
+
+  useEffect(() => {
+    if (enteredView) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setEnteredView(true);
+      return;
+    }
+    const el = hostRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setEnteredView(true);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: "120px" }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [enteredView]);
+
+  const placeholder = (
+    <div className="card hero-3d-card" style={{ padding: 0, overflow: "hidden" }}>
+      <div className="hero-3d-header">
+        <div>
+          <span className="kpi-label">Your portfolio in 3D</span>
+          <p className="text-muted" style={{ fontSize: "0.8rem" }}>
+            Drag to spin • Hover over a planet for details • Tap a planet to filter
+          </p>
+        </div>
+      </div>
+      <div className="skeleton hero-3d-stage" style={{ borderRadius: 0 }} />
+    </div>
+  );
+
+  return (
+    <section
+      ref={hostRef}
+      aria-label="Your portfolio in 3D"
+      style={{ marginTop: "1.5rem", marginBottom: "1.5rem" }}
+    >
+      {enteredView ? (
+        <ErrorBoundary fallback={null}>
+          <Suspense fallback={placeholder}>
+            <PortfolioHero3D
+              summary={summary}
+              allocation={allocation}
+              gainers={top_gainers_or_empty(gainers)}
+              losers={top_gainers_or_empty(losers)}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : (
+        placeholder
+      )}
+    </section>
+  );
+}
+
+function top_gainers_or_empty(arr) {
+  return Array.isArray(arr) ? arr : [];
+}
+
 gsap.registerPlugin(ScrollTrigger);
 
 function ChartTooltip({ active, payload, label, isCurrency = true }) {
@@ -185,7 +252,14 @@ export default function Dashboard() {
             <Plus size={16} /> Add Your First Investment
           </button>
         </div>
-        <InvestmentModal
+        <LazyPortfolio3DSection
+        summary={summary}
+        allocation={allocation}
+        gainers={top_gainers}
+        losers={top_losers}
+      />
+
+      <InvestmentModal
           open={showAdd}
           onClose={() => setShowAdd(false)}
           onSaved={() => {
@@ -265,18 +339,6 @@ export default function Dashboard() {
           }}
         />
       </div>
-
-      {/* Interactive 3D Hero Planets */}
-      <ErrorBoundary fallback={null}>
-        <Suspense fallback={<div className="skeleton skeleton-chart" style={{ marginBottom: "1.5rem" }} />}>
-          <PortfolioHero3D
-            summary={summary}
-            allocation={allocation}
-            gainers={top_gainers}
-            losers={top_losers}
-          />
-        </Suspense>
-      </ErrorBoundary>
 
       {/* Summary KPIs with Tilt-on-Hover */}
       <div className="kpi-grid">
@@ -744,6 +806,13 @@ export default function Dashboard() {
           )}
         </div>
       </div>
+
+      <LazyPortfolio3DSection
+        summary={summary}
+        allocation={allocation}
+        gainers={top_gainers}
+        losers={top_losers}
+      />
 
       <InvestmentModal
         open={showAdd}

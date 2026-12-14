@@ -15,6 +15,7 @@ function Planet({
   index,
   allocationMap,
   gainLossMap,
+  isMobile,
   onHover,
   onLeave,
   onSelect,
@@ -25,7 +26,9 @@ function Planet({
 
   const alloc = allocationMap[asset.value] || { current_value: 0, percentage: 0 };
   const pnl = gainLossMap[asset.value] || 0;
-  const radius = 0.22 + Math.min(0.45, (alloc.percentage / 100) * 0.75);
+  const minR = isMobile ? 0.34 : 0.22;
+  const radius = minR + Math.min(0.45, (alloc.percentage / 100) * 0.75);
+  const segs = isMobile ? 16 : 24;
   const orbitR = 2.15 + (index % 3) * 0.52;
   const speed = 0.22 + (index % 4) * 0.05;
   const baseAngle = (index / ASSET_TYPES.length) * Math.PI * 2;
@@ -71,7 +74,7 @@ function Planet({
           onSelect(asset.value);
         }}
       >
-        <sphereGeometry args={[radius, 24, 24]} />
+        <sphereGeometry args={[radius, segs, segs]} />
         <meshStandardMaterial
           color={asset.color}
           emissive={pnl < 0 ? "#fb7185" : pnl > 0 ? "#34d399" : asset.color}
@@ -168,6 +171,19 @@ export default function PortfolioHero3D({
   const containerRef = useRef(null);
   const [inView, setInView] = useState(true);
   const [hoveredInfo, setHoveredInfo] = useState(null);
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1280
+  );
+  const [mobileSpinActive, setMobileSpinActive] = useState(false);
+
+  const isNarrowMobile = viewportWidth < 360;
+  const isMobile = viewportWidth < 768;
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     if (!containerRef.current || typeof IntersectionObserver === "undefined") return;
@@ -196,12 +212,12 @@ export default function PortfolioHero3D({
     return m;
   }, [gainers, losers]);
 
-  if (!webglSupported || effectsDisabled) {
+  if (!webglSupported || effectsDisabled || isNarrowMobile) {
     return (
-      <div className="card hero-3d-fallback" style={{ marginBottom: "1.5rem" }}>
+      <div className="card hero-3d-fallback">
         <div className="hero-fallback-head">
           <div>
-            <div className="kpi-label">3D Portfolio Universe</div>
+            <div className="kpi-label">Your portfolio in 3D</div>
             <div className="kpi-value tabular-nums">
               {formatINR(summary.current_value)}
             </div>
@@ -214,29 +230,60 @@ export default function PortfolioHero3D({
             {formatTrendPct(summary.return_pct)}
           </span>
         </div>
-        <div className="hero-fallback-pills">
-          {ASSET_TYPES.map((a) => {
-            const alloc = allocationMap[a.value];
-            return (
-              <button
-                key={a.value}
-                type="button"
-                className="asset-tab"
-                style={{
-                  borderColor: a.color,
-                  background: a.soft,
-                  color: a.color,
-                }}
-                onClick={() => navigate(`/investments?type=${a.value}`)}
-              >
-                <span>{a.label}</span>
-                <span className="asset-tab-count">
-                  {alloc ? `${alloc.percentage}%` : "0%"}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        {isNarrowMobile ? (
+          <div className="list-stack">
+            {ASSET_TYPES.map((a) => {
+              const alloc = allocationMap[a.value] || { current_value: 0, percentage: 0 };
+              return (
+                <button
+                  key={a.value}
+                  type="button"
+                  className="list-item"
+                  style={{ width: "100%", textAlign: "left", minHeight: 44 }}
+                  onClick={() => navigate(`/investments?type=${a.value}`)}
+                >
+                  <div className="inv-cell">
+                    <span
+                      className="hero-hover-dot"
+                      style={{ background: a.color }}
+                    />
+                    <span style={{ fontWeight: 600 }}>{a.label}</span>
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <strong>{formatINR(alloc.current_value)}</strong>
+                    <span className="text-muted" style={{ marginLeft: 6, fontSize: "0.8rem" }}>
+                      {alloc.percentage}%
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="hero-fallback-pills">
+            {ASSET_TYPES.map((a) => {
+              const alloc = allocationMap[a.value];
+              return (
+                <button
+                  key={a.value}
+                  type="button"
+                  className="asset-tab"
+                  style={{
+                    borderColor: a.color,
+                    background: a.soft,
+                    color: a.color,
+                  }}
+                  onClick={() => navigate(`/investments?type=${a.value}`)}
+                >
+                  <span>{a.label}</span>
+                  <span className="asset-tab-count">
+                    {alloc ? `${alloc.percentage}%` : "0%"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   }
@@ -245,36 +292,49 @@ export default function PortfolioHero3D({
     <div
       ref={containerRef}
       className="card hero-3d-card"
-      style={{ marginBottom: "1.5rem", padding: 0, overflow: "hidden" }}
+      style={{ padding: 0, overflow: "hidden" }}
     >
       <div className="hero-3d-header">
         <div>
-          <span className="kpi-label">Interactive 3D Portfolio</span>
+          <span className="kpi-label">Your portfolio in 3D</span>
           <p className="text-muted" style={{ fontSize: "0.8rem" }}>
-            Drag to orbit • Hover a planet for details • Click to filter
+            Drag to spin • Hover over a planet for details • Tap a planet to filter
           </p>
         </div>
-        {hoveredInfo && (
-          <div className="hero-hover-pill">
-            <span
-              className="hero-hover-dot"
-              style={{ background: hoveredInfo.asset.color }}
-            />
-            <strong>{hoveredInfo.asset.label}</strong>
-            <span className="tabular-nums">
-              {formatINR(hoveredInfo.alloc.current_value, { compact: true })} (
-              {hoveredInfo.alloc.percentage}%)
-            </span>
-          </div>
-        )}
+        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+          {hoveredInfo && (
+            <div className="hero-hover-pill">
+              <span
+                className="hero-hover-dot"
+                style={{ background: hoveredInfo.asset.color }}
+              />
+              <span className="tabular-nums">
+                {hoveredInfo.asset.label} · {formatINR(hoveredInfo.alloc.current_value)} · {hoveredInfo.alloc.percentage}%
+              </span>
+            </div>
+          )}
+          {isMobile && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ minHeight: 36 }}
+              onClick={() => setMobileSpinActive((v) => !v)}
+            >
+              {mobileSpinActive ? "Done spinning" : "Tap to spin"}
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="hero-3d-stage">
+      <div
+        className="hero-3d-stage"
+        style={{ touchAction: isMobile && mobileSpinActive ? "none" : "pan-y" }}
+      >
         <Canvas
-          dpr={[1, 2]}
+          dpr={isMobile ? [1, 1.5] : [1, 2]}
           camera={{ position: [0, 2.2, 6.2], fov: 44 }}
           frameloop={tabHidden || !inView ? "never" : "always"}
-          gl={{ antialias: qualityTier !== "low", alpha: true }}
+          gl={{ antialias: qualityTier !== "low" && !isMobile, alpha: true }}
         >
           <ambientLight intensity={theme === "dark" ? 0.55 : 0.9} />
           <directionalLight position={[5, 6, 4]} intensity={1.25} />
@@ -293,6 +353,7 @@ export default function PortfolioHero3D({
               index={idx}
               allocationMap={allocationMap}
               gainLossMap={gainLossMap}
+              isMobile={isMobile}
               onHover={(a, al) => {
                 playPlanetHover();
                 setHoveredInfo({ asset: a, alloc: al });
@@ -303,6 +364,7 @@ export default function PortfolioHero3D({
           ))}
 
           <OrbitControls
+            enabled={!isMobile || mobileSpinActive}
             enableZoom={false}
             enablePan={false}
             enableDamping

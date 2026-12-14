@@ -2013,7 +2013,7 @@ tr:last-child td {
 
 @media (max-width: 768px) {
   .hero-3d-stage {
-    height: 250px;
+    height: 290px;
   }
   .pref-grid {
     grid-template-columns: 1fr;
