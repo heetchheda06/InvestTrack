@@ -213,17 +213,25 @@ def test_full_browser_e2e_journey(live_server, tmp_path):
         drawer.locator("#fd-tenure-months").fill("14")
         drawer.get_by_text("Adjusted to 1 year, 2 months").wait_for(timeout=3000)
         drawer.locator("#fd-tenure-days").fill("30")
-        for vp in ({"width": 360, "height": 800}, {"width": 768, "height": 1024}, {"width": 1280, "height": 840}):
+        for vp in ({"width": 360, "height": 800}, {"width": 768, "height": 1024}, {"width": 1280, "height": 840}, {"width": 844, "height": 390}):
             page.set_viewport_size(vp)
             geom = page.evaluate("""() => {
                 const d = document.querySelector('.drawer-panel');
+                const mb = document.querySelector('.modal-body');
+                const mf = document.querySelector('.modal-footer');
                 const y = document.getElementById('fd-tenure-years').getBoundingClientRect();
                 const m = document.getElementById('fd-tenure-months').getBoundingClientRect();
                 const da = document.getElementById('fd-tenure-days').getBoundingClientRect();
                 const meta = document.querySelector('.tenure-meta').getBoundingClientRect();
                 const dr = d.getBoundingClientRect();
+                const mfr = mf.getBoundingClientRect();
                 return {
                     drawerOverflow: d.scrollWidth - d.clientWidth,
+                    bodyOverflow: mb.scrollWidth - mb.clientWidth,
+                    footerVisible: mfr.bottom <= window.innerHeight + 1 && mfr.height >= 44,
+                    mfrTop: Math.round(mfr.top), mfrBottom: Math.round(mfr.bottom), mfrH: Math.round(mfr.height),
+                    drTop: Math.round(dr.top), drBottom: Math.round(dr.bottom), drH: Math.round(dr.height),
+                    winH: window.innerHeight,
                     yTop: Math.round(y.top), mTop: Math.round(m.top), dTop: Math.round(da.top),
                     yH: Math.round(y.height), mH: Math.round(m.height), dH: Math.round(da.height),
                     yRight: y.right, mLeft: m.left, mRight: m.right, dLeft: da.left, dRight: da.right,
@@ -231,11 +239,14 @@ def test_full_browser_e2e_journey(live_server, tmp_path):
                 };
             }""")
             assert geom["drawerOverflow"] <= 1, f"Drawer horizontal scroll at {vp}: {geom}"
+            assert geom["bodyOverflow"] <= 1, f"Modal body horizontal scroll at {vp}: {geom}"
+            assert geom["footerVisible"], f"Sticky footer not visible at {vp}: {geom}"
             assert abs(geom["yTop"] - geom["mTop"]) <= 1 and abs(geom["mTop"] - geom["dTop"]) <= 1
             assert abs(geom["yH"] - geom["mH"]) <= 1 and abs(geom["mH"] - geom["dH"]) <= 1
             assert geom["yRight"] < geom["mLeft"] and geom["mRight"] < geom["dLeft"]
             assert geom["dRight"] <= geom["drRight"] + 1
             assert geom["metaTop"] >= geom["dBottom"] - 1
+        page.set_viewport_size({"width": 1280, "height": 840})
         # Reset back to 1 year 0 months 0 days for worked example assertion
         drawer.locator("#fd-tenure-years").fill("1")
         drawer.locator("#fd-tenure-months").fill("0")
@@ -277,12 +288,25 @@ def test_full_browser_e2e_journey(live_server, tmp_path):
         page.get_by_role("link", name="Transactions").click()
         page.get_by_role("link", name="Coal India").wait_for(timeout=10000)
 
-        for vp in ({"width": 360, "height": 800}, {"width": 768, "height": 1024}, {"width": 1280, "height": 800}):
+        for vp in (
+            {"width": 320, "height": 640},
+            {"width": 360, "height": 800},
+            {"width": 390, "height": 844},
+            {"width": 430, "height": 932},
+            {"width": 768, "height": 1024},
+            {"width": 1024, "height": 768},
+            {"width": 1280, "height": 800},
+            {"width": 1920, "height": 1080},
+            {"width": 844, "height": 390},
+        ):
             page.set_viewport_size(vp)
             overflow = page.evaluate(
                 "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
             )
             assert overflow <= 4, f"Horizontal overflow {overflow}px at {vp}"
+        # Verify mobile bottom nav is visible on phones (<640px)
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.locator(".mobile-bottom-nav").is_visible()
 
         # 8. Settings: Reduce Effects & Logout
         page.set_viewport_size({"width": 1280, "height": 840})

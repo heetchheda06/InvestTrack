@@ -347,8 +347,9 @@ export default function Profiles() {
                 <X size={18} />
               </button>
             </div>
-            <form onSubmit={handleSave}>
-              <div className="form-grid">
+            <form onSubmit={handleSave} className="modal-form">
+              <div className="modal-body">
+                <div className="form-grid">
                 <div className="form-group">
                   <label className="form-label">Name *</label>
                   <input
@@ -450,6 +451,7 @@ export default function Profiles() {
                     onChange={(e) => setForm({ ...form, notes: e.target.value })}
                   />
                 </div>
+                </div>
               </div>
               <div className="modal-footer">
                 <button type="button" className="btn btn-secondary" onClick={() => setDrawerOpen(false)}>
@@ -467,10 +469,11 @@ export default function Profiles() {
       {/* Delete Confirmation Modal */}
       {deleteTarget && (
         <div className="modal-backdrop" onClick={() => setDeleteTarget(null)}>
-          <div className="modal-panel" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3 className="modal-title text-loss">Delete Profile &amp; All Data</h3>
             </div>
+            <div className="modal-body">
             <p style={{ fontSize: "0.9rem", marginBottom: "0.75rem" }}>
               This will permanently delete <strong>{deleteTarget.name}</strong> and all of their investments, transactions, and alerts. You can export their CSV first.
             </p>
@@ -509,6 +512,7 @@ export default function Profiles() {
                 </button>
               </div>
             </form>
+            </div>
           </div>
         </div>
       )}

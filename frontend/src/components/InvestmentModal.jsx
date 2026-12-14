@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle, ChevronDown, ChevronUp, X } from "lucide-react";
 import { api } from "../api/client";
 import {
@@ -482,7 +483,7 @@ export default function InvestmentModal({
     }
   };
 
-  return (
+  return createPortal(
     <div className="drawer-backdrop" onClick={onClose}>
       <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
@@ -494,10 +495,10 @@ export default function InvestmentModal({
           </button>
         </div>
 
-        {submitError && <div className="alert-banner alert-error">{submitError}</div>}
-
-        <form onSubmit={handleSubmit}>
-          <div className="form-grid">
+        <form onSubmit={handleSubmit} className="modal-form">
+          <div className="modal-body">
+            {submitError && <div className="alert-banner alert-error">{submitError}</div>}
+            <div className="form-grid">
             <div className="form-group">
               <label className="form-label">Asset Type *</label>
               <select
@@ -1059,7 +1060,7 @@ export default function InvestmentModal({
                 {/* FD Result Card */}
                 {(fdCalc?.maturityAmount !== null || Number(form.principal_amount) > 0 || form.maturity_date) && (
                   <div
-                    className="form-group full"
+                    className="form-group full fd-result-card"
                     style={{
                       padding: "1rem",
                       borderRadius: "var(--radius-sm)",
@@ -1491,6 +1492,7 @@ export default function InvestmentModal({
                 onChange={(e) => handleChange("notes", e.target.value)}
               />
             </div>
+            </div>
           </div>
 
           <div className="modal-footer">
@@ -1503,6 +1505,7 @@ export default function InvestmentModal({
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

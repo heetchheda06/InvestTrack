@@ -219,7 +219,7 @@ export default function Investments() {
             <Sparkles size={16} /> Smart Import
           </button>
           <button
-            className="btn btn-primary"
+            className="btn btn-primary desktop-add-btn"
             onClick={() => {
               setEditing(null);
               setModalOpen(true);
@@ -793,26 +793,37 @@ export default function Investments() {
 
       {quickAmountInv && (
         <div className="modal-backdrop" onClick={() => setQuickAmountInv(null)}>
-          <div className="modal-panel" style={{ maxWidth: 400 }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3 className="modal-title">Update Current Amount</h3>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setQuickAmountInv(null)}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
             </div>
-            <form onSubmit={handleSaveQuickAmount}>
-              <p className="text-muted" style={{ fontSize: "0.88rem", marginBottom: "0.75rem" }}>
-                {quickAmountInv.name}
-              </p>
-              <div className="form-group">
-                <label className="form-label">Current Value (₹) *</label>
-                <input
-                  className="input"
-                  type="number"
-                  step="any"
-                  min="0"
-                  required
-                  value={quickAmountVal}
-                  onChange={(e) => setQuickAmountVal(e.target.value)}
-                  autoFocus
-                />
+            <form onSubmit={handleSaveQuickAmount} className="modal-form">
+              <div className="modal-body">
+                <p className="text-muted" style={{ fontSize: "0.88rem", marginBottom: "0.75rem" }}>
+                  {quickAmountInv.name}
+                </p>
+                <div className="form-group">
+                  <label className="form-label">Current Value (₹) *</label>
+                  <input
+                    className="input"
+                    type="number"
+                    inputMode="decimal"
+                    step="any"
+                    min="0"
+                    required
+                    value={quickAmountVal}
+                    onChange={(e) => setQuickAmountVal(e.target.value)}
+                    autoFocus
+                  />
+                </div>
               </div>
               <div className="modal-footer">
                 <button
@@ -834,6 +845,18 @@ export default function Investments() {
           </div>
         </div>
       )}
+
+      <button
+        type="button"
+        className="mobile-fab"
+        aria-label="Add Investment"
+        onClick={() => {
+          setEditing(null);
+          setModalOpen(true);
+        }}
+      >
+        <Plus size={22} />
+      </button>
     </div>
   );
 }

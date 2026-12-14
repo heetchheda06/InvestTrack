@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Menu,
   Moon,
   PieChart,
   Plus,
@@ -41,6 +42,7 @@ export default function Layout({ children, user, onLock, onLogout }) {
   const [bellOpen, setBellOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [unlockModalProf, setUnlockModalProf] = useState(null);
   const [unlockPin, setUnlockPin] = useState("");
   const [unlockErr, setUnlockErr] = useState("");
@@ -62,7 +64,22 @@ export default function Layout({ children, user, onLock, onLogout }) {
   useEffect(() => {
     loadAlerts();
     setProfileOpen(false);
+    setMoreOpen(false);
   }, [location.pathname, loadAlerts]);
+
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return undefined;
+    const onResize = () => {
+      const isKb = window.innerWidth < 640 && vv.height < window.innerHeight * 0.75;
+      document.body.classList.toggle("keyboard-open", isKb);
+    };
+    vv.addEventListener("resize", onResize);
+    return () => {
+      vv.removeEventListener("resize", onResize);
+      document.body.classList.remove("keyboard-open");
+    };
+  }, []);
 
   useEffect(() => {
     const handler = () => loadAlerts();
@@ -455,12 +472,20 @@ export default function Layout({ children, user, onLock, onLogout }) {
 
       {unlockModalProf && (
         <div className="modal-backdrop" onClick={() => setUnlockModalProf(null)}>
-          <div className="modal-panel" style={{ maxWidth: 380 }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal" style={{ maxWidth: 400 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3 className="modal-title">Unlock {unlockModalProf.name}</h3>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setUnlockModalProf(null)}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
             </div>
-            {unlockErr && <div className="alert-banner alert-error">{unlockErr}</div>}
             <form
+              className="modal-form"
               onSubmit={async (e) => {
                 e.preventDefault();
                 setUnlockErr("");
@@ -472,18 +497,21 @@ export default function Layout({ children, user, onLock, onLogout }) {
                 }
               }}
             >
-              <div className="form-group">
-                <label className="form-label">Profile PIN</label>
-                <input
-                  className="input"
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={unlockPin}
-                  onChange={(e) => setUnlockPin(e.target.value.replace(/\D/g, ""))}
-                  autoFocus
-                  required
-                />
+              <div className="modal-body">
+                {unlockErr && <div className="alert-banner alert-error">{unlockErr}</div>}
+                <div className="form-group">
+                  <label className="form-label">Profile PIN</label>
+                  <input
+                    className="input"
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={unlockPin}
+                    onChange={(e) => setUnlockPin(e.target.value.replace(/\D/g, ""))}
+                    autoFocus
+                    required
+                  />
+                </div>
               </div>
               <div className="modal-footer">
                 <button type="button" className="btn btn-secondary" onClick={() => setUnlockModalProf(null)}>
@@ -502,7 +530,7 @@ export default function Layout({ children, user, onLock, onLogout }) {
         <div className="modal-backdrop" onClick={() => setBellOpen(false)}>
           <div
             className="modal"
-            style={{ maxWidth: 680 }}
+            style={{ maxWidth: 640 }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
@@ -521,17 +549,147 @@ export default function Layout({ children, user, onLock, onLogout }) {
                 <X size={18} />
               </button>
             </div>
-            <AlertsPanel
-              alerts={alerts}
-              compact
-              onRefresh={() => {
-                loadAlerts();
-                window.dispatchEvent(new Event("investtrack:alerts-updated"));
-              }}
-            />
+            <div className="modal-body">
+              <AlertsPanel
+                alerts={alerts}
+                compact
+                onRefresh={() => {
+                  loadAlerts();
+                  window.dispatchEvent(new Event("investtrack:alerts-updated"));
+                }}
+              />
+            </div>
           </div>
         </div>
       )}
+
+      {moreOpen && (
+        <div className="modal-backdrop" onClick={() => setMoreOpen(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 className="modal-title">More</h3>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setMoreOpen(false)}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: "grid", gap: "0.35rem" }}>
+              <button
+                type="button"
+                className="profile-dropdown-item"
+                style={{ minHeight: 44 }}
+                onClick={() => {
+                  setMoreOpen(false);
+                  navigate("/family");
+                }}
+              >
+                <Users size={17} /> Family Overview
+              </button>
+              <button
+                type="button"
+                className="profile-dropdown-item"
+                style={{ minHeight: 44 }}
+                onClick={() => {
+                  setMoreOpen(false);
+                  navigate("/profiles");
+                }}
+              >
+                <User size={17} /> Manage Profiles
+              </button>
+              <button
+                type="button"
+                className="profile-dropdown-item"
+                style={{ minHeight: 44 }}
+                onClick={() => {
+                  setMoreOpen(false);
+                  navigate("/settings");
+                }}
+              >
+                <SettingsIcon size={17} /> Settings &amp; Backup
+              </button>
+              <button
+                type="button"
+                className="profile-dropdown-item"
+                style={{ minHeight: 44 }}
+                onClick={() => {
+                  toggleTheme();
+                  setMoreOpen(false);
+                }}
+              >
+                {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+                {theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+              </button>
+              <div style={{ borderTop: "1px solid var(--border)", margin: "0.25rem 0" }} />
+              <button
+                type="button"
+                className="profile-dropdown-item"
+                style={{ minHeight: 44 }}
+                onClick={() => {
+                  setMoreOpen(false);
+                  onLock?.();
+                }}
+              >
+                <Lock size={17} /> Lock App
+              </button>
+              <button
+                type="button"
+                className="profile-dropdown-item text-loss"
+                style={{ minHeight: 44 }}
+                onClick={() => {
+                  setMoreOpen(false);
+                  onLogout?.();
+                }}
+              >
+                <LogOut size={17} /> Log out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+        <NavLink
+          to="/"
+          end
+          className={({ isActive }) => `mobile-tab-item ${isActive ? "active" : ""}`}
+        >
+          <LayoutDashboard size={18} />
+          <span>Home</span>
+        </NavLink>
+        <NavLink
+          to="/investments"
+          className={({ isActive }) => `mobile-tab-item ${isActive ? "active" : ""}`}
+        >
+          <PieChart size={18} />
+          <span>Assets</span>
+        </NavLink>
+        <NavLink
+          to="/transactions"
+          className={({ isActive }) => `mobile-tab-item ${isActive ? "active" : ""}`}
+        >
+          <ArrowLeftRight size={18} />
+          <span>Ledger</span>
+        </NavLink>
+        <NavLink
+          to="/smart-import"
+          className={({ isActive }) => `mobile-tab-item ${isActive ? "active" : ""}`}
+        >
+          <Sparkles size={18} />
+          <span>Import</span>
+        </NavLink>
+        <button
+          type="button"
+          className={`mobile-tab-item ${moreOpen ? "active" : ""}`}
+          onClick={() => setMoreOpen((o) => !o)}
+        >
+          <Menu size={18} />
+          <span>More</span>
+        </button>
+      </nav>
     </div>
   );
 }

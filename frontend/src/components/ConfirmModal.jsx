@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
 export default function ConfirmModal({
@@ -11,7 +12,7 @@ export default function ConfirmModal({
 }) {
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={onCancel}>
       <div className="modal" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
@@ -20,9 +21,11 @@ export default function ConfirmModal({
             <X size={18} />
           </button>
         </div>
-        <p className="text-muted" style={{ fontSize: "0.92rem" }}>
-          {message}
-        </p>
+        <div className="modal-body">
+          <p className="text-muted" style={{ fontSize: "0.92rem", margin: 0 }}>
+            {message}
+          </p>
+        </div>
         <div className="modal-footer">
           <button className="btn btn-secondary" onClick={onCancel} disabled={loading}>
             Cancel
@@ -32,6 +35,7 @@ export default function ConfirmModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

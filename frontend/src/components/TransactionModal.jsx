@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { api } from "../api/client";
 import { TRANSACTION_TYPES, formatINR } from "../utils/format";
@@ -132,7 +133,7 @@ export default function TransactionModal({
     }
   };
 
-  return (
+  return createPortal(
     <div className="drawer-backdrop" onClick={onClose}>
       <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
@@ -144,10 +145,10 @@ export default function TransactionModal({
           </button>
         </div>
 
-        {submitError && <div className="alert-banner alert-error">{submitError}</div>}
-
-        <form onSubmit={handleSubmit}>
-          <div className="form-grid">
+        <form onSubmit={handleSubmit} className="modal-form">
+          <div className="modal-body">
+            {submitError && <div className="alert-banner alert-error">{submitError}</div>}
+            <div className="form-grid">
             {!fixedInvestmentId && (
               <div className="form-group full">
                 <label className="form-label">Investment *</label>
@@ -263,6 +264,7 @@ export default function TransactionModal({
                 onChange={(e) => handleChange("notes", e.target.value)}
               />
             </div>
+            </div>
           </div>
 
           <div className="modal-footer">
@@ -275,6 +277,7 @@ export default function TransactionModal({
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

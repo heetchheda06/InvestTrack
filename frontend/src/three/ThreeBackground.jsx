@@ -62,7 +62,7 @@ export default function ThreeBackground() {
   return (
     <div className="three-bg-layer" aria-hidden="true">
       <Canvas
-        dpr={[1, 2]}
+        dpr={[1, typeof window !== "undefined" && window.innerWidth < 768 ? 1.5 : 2]}
         camera={{ position: [0, 0, 9.4], fov: 48 }}
         frameloop={tabHidden ? "never" : "always"}
         gl={{ antialias: qualityTier !== "low", alpha: true, powerPreference: "high-performance" }}
