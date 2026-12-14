@@ -9,7 +9,12 @@ const MESSAGES = [
   "Growing your wealth…",
 ];
 
-export default function WealthLoader({ status = "loading", onRetry }) {
+export default function WealthLoader({
+  status = "loading",
+  waking = false,
+  errorMessage = "",
+  onRetry,
+}) {
   const { effectsDisabled } = useScene();
   const [msgIndex, setMsgIndex] = useState(0);
 
@@ -164,7 +169,9 @@ export default function WealthLoader({ status = "loading", onRetry }) {
           <div className="wealth-error-box">
             <div className="wealth-error-pill">
               <AlertCircle size={16} />
-              <span>Can&apos;t reach the server. Make sure the backend is running</span>
+              <span>
+                {errorMessage || "Can't reach the server. Make sure the backend is running"}
+              </span>
             </div>
             <button type="button" className="btn btn-primary" onClick={onRetry}>
               <RefreshCw size={15} /> Retry
@@ -179,8 +186,12 @@ export default function WealthLoader({ status = "loading", onRetry }) {
             </div>
 
             <div className="wealth-status-pill">
-              <span key={msgIndex} className="wealth-status-text">
-                {isDone ? "Ready!" : MESSAGES[msgIndex]}
+              <span key={waking ? "waking" : msgIndex} className="wealth-status-text">
+                {isDone
+                  ? "Ready!"
+                  : waking
+                  ? "Waking up the server, this can take up to a minute…"
+                  : MESSAGES[msgIndex]}
               </span>
             </div>
           </>

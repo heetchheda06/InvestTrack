@@ -2,21 +2,39 @@ services:
   - type: web
     name: investtrack-api
     runtime: python
+    plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: gunicorn app.main:app -k uvicorn.workers.UvicornWorker -w 1 --bind 0.0.0.0:$PORT --graceful-timeout 30 --timeout 120
+    healthCheckPath: /api/health
     envVars:
+      - key: REQUIRE_MONGODB
+        value: "true"
       - key: MONGODB_URI
         sync: false
       - key: MONGODB_DB_NAME
         value: investtrack
       - key: INVESTTRACK_SECRET_KEY
         generateValue: true
-      - key: INVESTTRACK_ALLOWED_ORIGINS
-        value: https://investtrack-3a015.web.app,https://investtrack-3a015.firebaseapp.com
       - key: INVESTTRACK_COOKIE_SECURE
         value: "true"
+      - key: INVESTTRACK_ALLOWED_ORIGINS
+        sync: false
       - key: FIREBASE_PROJECT_ID
-        value: investtrack-3a015
+        sync: false
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
         sync: false

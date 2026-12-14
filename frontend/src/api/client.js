@@ -1,4 +1,6 @@
 const BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api";
+const WAKE_RETRY_STATUSES = new Set([502, 503, 504]);
+const DEFAULT_WAKE_BUDGET_MS = 90000;
 let memoryCsrfToken = "";
 let activeProfileId = localStorage.getItem("investtrack_active_profile_id") || "";
 
@@ -26,9 +28,38 @@ function getCsrfToken() {
   return memoryCsrfToken || getCookie("investtrack_csrf");
 }
 
+async function singleFetch(path, fetchOptions, headers, timeoutMs) {
+  const controller = timeoutMs ? new AbortController() : null;
+  const timer = timeoutMs
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+  try {
+    return await fetch(`${BASE_URL}${path}`, {
+      ...fetchOptions,
+      headers,
+      credentials: "include",
+      signal: controller ? controller.signal : undefined,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function request(path, options = {}) {
-  const { timeoutMs, ...fetchOptions } = options;
+  const {
+    timeoutMs,
+    retryColdStart,
+    maxWakeMs,
+    ...fetchOptions
+  } = options;
   const method = (fetchOptions.method || "GET").toUpperCase();
+  const shouldRetry =
+    retryColdStart !== undefined ? retryColdStart : method === "GET";
+  const wakeBudget =
+    maxWakeMs ??
+    (typeof window !== "undefined" && window.__INVESTTRACK_WAKE_BUDGET_MS) ??
+    (path === "/auth/me" ? DEFAULT_WAKE_BUDGET_MS : 30000);
+
   const headers = { ...(fetchOptions.headers || {}) };
   if (activeProfileId && !path.startsWith("/auth/") && !path.startsWith("/profiles")) {
     headers["X-Profile-Id"] = activeProfileId;
@@ -38,21 +69,85 @@ async function request(path, options = {}) {
     if (csrf) headers["X-CSRF-Token"] = csrf;
   }
 
-  const controller = timeoutMs ? new AbortController() : null;
-  const timer = timeoutMs
-    ? setTimeout(() => controller.abort(), timeoutMs)
-    : null;
+  const startedAt = Date.now();
+  let wakingNotified = false;
+  const slowTimer = setTimeout(() => {
+    wakingNotified = true;
+    window.dispatchEvent(
+      new CustomEvent("investtrack:server-waking", { detail: { waking: true } })
+    );
+  }, 3000);
 
+  const backoffSchedule = [2000, 4000, 6000, 8000, 10000];
+  let attempt = 0;
+  let immediateNetFailures = 0;
   let res;
+
   try {
-    res = await fetch(`${BASE_URL}${path}`, {
-      ...fetchOptions,
-      headers,
-      credentials: "include",
-      signal: controller ? controller.signal : undefined,
-    });
+    while (true) {
+      const attemptStart = Date.now();
+      const attemptTimeout = timeoutMs || (shouldRetry ? 15000 : undefined);
+      try {
+        res = await singleFetch(path, fetchOptions, headers, attemptTimeout);
+        if (shouldRetry && WAKE_RETRY_STATUSES.has(res.status)) {
+          const elapsed = Date.now() - startedAt;
+          if (elapsed < wakeBudget) {
+            if (!wakingNotified && elapsed >= 3000) {
+              wakingNotified = true;
+              window.dispatchEvent(
+                new CustomEvent("investtrack:server-waking", { detail: { waking: true } })
+              );
+            }
+            const delay = Math.min(
+              backoffSchedule[Math.min(attempt, backoffSchedule.length - 1)],
+              Math.max(250, wakeBudget - elapsed)
+            );
+            attempt += 1;
+            await new Promise((r) => setTimeout(r, delay));
+            continue;
+          }
+          const timeoutErr = new Error("Server is taking too long");
+          timeoutErr.status = res.status;
+          timeoutErr.isColdStartTimeout = true;
+          throw timeoutErr;
+        }
+        break;
+      } catch (err) {
+        if (err?.isColdStartTimeout) throw err;
+        const isAbort = err?.name === "AbortError";
+        const isNetwork = err instanceof TypeError;
+        const elapsed = Date.now() - startedAt;
+        const attemptDuration = Date.now() - attemptStart;
+
+        if (!shouldRetry || (!isAbort && !isNetwork)) {
+          throw err;
+        }
+        if (isNetwork && !isAbort && attemptDuration < 500) {
+          immediateNetFailures += 1;
+          if (immediateNetFailures >= 2 && !wakingNotified) {
+            throw err;
+          }
+        }
+        if (elapsed >= wakeBudget) {
+          const timeoutErr = new Error("Server is taking too long");
+          timeoutErr.isColdStartTimeout = true;
+          throw timeoutErr;
+        }
+        const delay = Math.min(
+          backoffSchedule[Math.min(attempt, backoffSchedule.length - 1)],
+          Math.max(250, wakeBudget - elapsed)
+        );
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, delay));
+      }
+    }
   } finally {
-    if (timer) clearTimeout(timer);
+    clearTimeout(slowTimer);
+    if (wakingNotified) {
+      window.dispatchEvent(
+        new CustomEvent("investtrack:server-waking", { detail: { waking: false } })
+      );
+    }
   }
 
   if (!res.ok) {
@@ -85,7 +180,10 @@ async function request(path, options = {}) {
 export const api = {
   // Auth
   getAuthMe: async () => {
-    const data = await request("/auth/me", { timeoutMs: 8000 });
+    const data = await request("/auth/me", {
+      timeoutMs: 12000,
+      retryColdStart: true,
+    });
     if (data?.csrf_token) memoryCsrfToken = data.csrf_token;
     return data;
   },

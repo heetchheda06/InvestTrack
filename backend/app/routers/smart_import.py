@@ -6,9 +6,7 @@ import os
 import shutil
 import tempfile
 import uuid
-from collections import defaultdict, deque
 from datetime import date, datetime, timedelta, timezone
-import time
 from typing import Any, Optional
 
 from fastapi import (
@@ -47,20 +45,13 @@ router = APIRouter(prefix="/api/smart-import", tags=["smart-import"])
 TEMP_ROOT = os.path.join(tempfile.gettempdir(), "investtrack_smart_import")
 os.makedirs(TEMP_ROOT, exist_ok=True)
 
-_UPLOAD_RATE: dict[str, deque[float]] = defaultdict(deque)
 
-
-def _check_upload_rate_limit(client_ip: str, max_calls: int = 20, window_seconds: int = 60) -> None:
-    now = time.monotonic()
-    q = _UPLOAD_RATE[client_ip]
-    while q and now - q[0] > window_seconds:
-        q.popleft()
-    if len(q) >= max_calls:
+def _check_upload_rate_limit(store, client_ip: str, max_calls: int = 20, window_seconds: int = 60) -> None:
+    if not store.check_and_record_rate_limit(f"smart_import:{client_ip}", max_calls, window_seconds):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many Smart Import uploads. Please wait a minute and try again.",
         )
-    q.append(now)
 
 
 def _utc_now_naive() -> datetime:
@@ -227,7 +218,7 @@ async def upload_files_for_smart_import(
     store=Depends(get_store),
 ):
     client_ip = request.client.host if request.client else "unknown"
-    _check_upload_rate_limit(client_ip)
+    _check_upload_rate_limit(store, client_ip)
     _cleanup_old_temp_dirs()
 
     if target_profile_id is not None:

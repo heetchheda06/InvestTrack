@@ -229,3 +229,34 @@ cd ../backend
 9. **Family Profiles:** Add a member under **Family → Manage Profiles**, switch profiles in the navbar, reload the page (stays on active profile), and check **Family Overview** totals.
 10. **Smart Import:** Upload a sample CSV/Excel/PDF/image, review extracted items in category tabs, and commit or undo.
 11. **Backup & Settings:** Export an encrypted backup, toggle **Reduce effects** and **Light/Dark** theme, then test **Lock app** and **Log out**.
+
+---
+
+## Deploying on Render (Free Plan + MongoDB Atlas)
+
+The repository includes [render.yaml](render.yaml) configured for Render's 512 MB free tier (`gunicorn` with 1 `UvicornWorker`, `healthCheckPath: /api/health`, and tuned Argon2 memory).
+
+### Required & Optional Environment Variables
+- `REQUIRE_MONGODB=true` — Fail fast at startup if `MONGODB_URI` is missing or unreachable.
+- `MONGODB_URI` — MongoDB Atlas connection string (`mongodb+srv://...`, never committed).
+- `MONGODB_DB_NAME=investtrack` — Target MongoDB database name.
+- `INVESTTRACK_SECRET_KEY` — Strong random secret (`>= 16` chars) so JWT sessions survive Render restarts.
+- `INVESTTRACK_COOKIE_SECURE=true` — Required for HTTPS cross-origin cookies (Firebase Hosting → Render).
+- `INVESTTRACK_ALLOWED_ORIGINS` — Comma-separated frontend origins (e.g. `https://investtrack-3a015.web.app,https://investtrack-3a015.firebaseapp.com`).
+- `FIREBASE_PROJECT_ID` & `FIREBASE_SERVICE_ACCOUNT_JSON` (or `FIREBASE_SERVICE_ACCOUNT_PATH`) — Firebase Admin SDK for Google Sign-In.
+- `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` — AI extraction key for Smart Import.
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` — Optional SMTP for OTP emails.
+
+### Keep-Alive Setup (UptimeRobot / cron-job.org)
+Render's free plan spins down after ~15 minutes of inactivity. To prevent cold starts:
+1. Create a free monitor on **UptimeRobot** or **cron-job.org**.
+2. Set the HTTP(S) target URL to `https://<your-render-service>.onrender.com/api/health`.
+3. Set the check interval to **every 10 minutes**. (`/api/health` requires no auth and performs no DB writes.)
+4. Use `GET /api/health/db` to verify live MongoDB Atlas connectivity (`ping`).
+
+### One-Time SQLite → MongoDB Migration
+If migrating from a local `investtrack.db` file:
+```bash
+cd backend
+MONGODB_URI="mongodb+srv://..." python scripts/migrate_sqlite_to_mongo.py
+```

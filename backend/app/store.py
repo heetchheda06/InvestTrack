@@ -8,6 +8,7 @@ from typing import Any, Optional
 
 from fastapi import Depends
 from pymongo import MongoClient, ReturnDocument
+from pymongo.errors import AutoReconnect, ConnectionFailure
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .database import get_db
@@ -716,27 +717,114 @@ class SQLStore:
         self.db.commit()
         return {"deleted_investments": inv_deleted, "deleted_transactions": tx_deleted}
 
+    def check_and_record_rate_limit(
+        self, key: str, max_calls: int = 20, window_seconds: int = 60
+    ) -> bool:
+        now = _utc_now()
+        row = self.get_auth_attempt("rate_limit", key)
+        if row and row.last_failed_at:
+            age = (now - row.last_failed_at).total_seconds()
+            if age <= window_seconds:
+                if row.failed_count >= max_calls:
+                    return False
+                self.save_auth_attempt(
+                    "rate_limit", key, row.failed_count + 1, row.last_failed_at, None
+                )
+                return True
+        self.save_auth_attempt("rate_limit", key, 1, now, None)
+        return True
+
 
 # --- MongoDB Store ---
 
 _mongo_client: Optional[MongoClient] = None
+_mongo_indexes_ready: bool = False
+
+
+def ensure_mongo_indexes(db) -> None:
+    db["users"].create_index("id", unique=True)
+    db["users"].create_index("email", unique=True)
+    db["users"].create_index("username", unique=True)
+    db["users"].create_index("firebase_uid", unique=True, sparse=True)
+    db["profiles"].create_index("id", unique=True)
+    db["profiles"].create_index("owner_user_id")
+    db["investments"].create_index("id", unique=True)
+    db["investments"].create_index("profile_id")
+    db["transactions"].create_index("id", unique=True)
+    db["transactions"].create_index("investment_id")
+    db["transactions"].create_index("profile_id")
+    db["alert_states"].create_index(
+        [("investment_id", 1), ("alert_type", 1), ("profile_id", 1)], unique=True
+    )
+    db["recovery_codes"].create_index("id", unique=True)
+    db["recovery_codes"].create_index("user_id")
+    db["otp_codes"].create_index("id", unique=True)
+    db["otp_codes"].create_index([("user_id", 1), ("purpose", 1)])
+    db["otp_codes"].create_index("expires_at", expireAfterSeconds=0)
+    db["auth_attempts"].create_index([("step", 1), ("identifier", 1)], unique=True)
+    db["import_jobs"].create_index("id", unique=True)
+    db["import_jobs"].create_index([("owner_user_id", 1), ("profile_id", 1)])
+    db["import_items"].create_index("id", unique=True)
+    db["import_items"].create_index([("job_id", 1), ("profile_id", 1)])
+    db["audit_logs"].create_index("id", unique=True)
+    db["audit_logs"].create_index("user_id")
+    db["rate_limits"].create_index("key", unique=True)
+    db["rate_limits"].create_index("expires_at", expireAfterSeconds=0)
 
 
 def _get_mongo_db():
-    global _mongo_client
+    global _mongo_client, _mongo_indexes_ready
     uri = os.getenv("MONGODB_URI")
+    if not uri or not uri.strip():
+        raise RuntimeError(
+            "MONGODB_URI environment variable is missing. Set MONGODB_URI to your MongoDB Atlas connection string."
+        )
     db_name = os.getenv("MONGODB_DB_NAME", "investtrack")
     if _mongo_client is None:
-        _mongo_client = MongoClient(uri, serverSelectionTimeoutMS=5000)
-        db = _mongo_client[db_name]
-        db["users"].create_index("email", unique=True)
-        db["users"].create_index("username", unique=True)
-        db["users"].create_index("firebase_uid", unique=True, sparse=True)
-        db["investments"].create_index("id", unique=True)
-        db["transactions"].create_index("id", unique=True)
-        db["transactions"].create_index("investment_id")
-        db["alert_states"].create_index([("investment_id", 1), ("alert_type", 1)], unique=True)
-    return _mongo_client[db_name]
+        _mongo_client = MongoClient(
+            uri.strip(),
+            serverSelectionTimeoutMS=5000,
+            connectTimeoutMS=5000,
+            socketTimeoutMS=20000,
+            maxPoolSize=10,
+            minPoolSize=1,
+            retryWrites=True,
+            retryReads=True,
+        )
+    db = _mongo_client[db_name]
+    if not _mongo_indexes_ready:
+        ensure_mongo_indexes(db)
+        _mongo_indexes_ready = True
+    return db
+
+
+def ping_mongo() -> None:
+    global _mongo_client, _mongo_indexes_ready
+    try:
+        _get_mongo_db()
+        _mongo_client.admin.command("ping")
+    except (AutoReconnect, ConnectionFailure):
+        # Reset client and retry once in case Atlas dropped an idle connection during sleep
+        if _mongo_client is not None:
+            try:
+                _mongo_client.close()
+            except Exception:
+                pass
+        _mongo_client = None
+        _mongo_indexes_ready = False
+        _get_mongo_db()
+        _mongo_client.admin.command("ping")
+
+
+def close_mongo() -> None:
+    global _mongo_client, _mongo_indexes_ready
+    if _mongo_client is not None:
+        try:
+            _mongo_client.close()
+        except Exception:
+            pass
+    _mongo_client = None
+    _mongo_indexes_ready = False
 
 
 class MongoStore:
@@ -1591,6 +1679,24 @@ class MongoStore:
             "deleted_investments": int(inv_res.deleted_count),
             "deleted_transactions": int(tx_res.deleted_count),
         }
+
+    def check_and_record_rate_limit(
+        self, key: str, max_calls: int = 20, window_seconds: int = 60
+    ) -> bool:
+        now = _utc_now()
+        doc = self.db["rate_limits"].find_one({"key": key})
+        if doc and doc.get("expires_at") and _to_dt(doc["expires_at"]) > now:
+            if int(doc.get("count", 0)) >= max_calls:
+                return False
+            self.db["rate_limits"].update_one({"key": key}, {"$inc": {"count": 1}})
+            return True
+        expires_at = now + timedelta(seconds=window_seconds)
+        self.db["rate_limits"].update_one(
+            {"key": key},
+            {"$set": {"key": key, "count": 1, "expires_at": expires_at}},
+            upsert=True,
+        )
+        return True
 
 
 def get_store(db: Session = Depends(get_db)):

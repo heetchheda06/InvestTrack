@@ -64,6 +64,8 @@ function AnimatedRoutes({ user, onUserUpdated }) {
 
 function AppShell() {
   const { setSceneMode, setVaultStep } = useScene();
+  const [waking, setWaking] = useState(false);
+  const [loaderError, setLoaderError] = useState("");
   const [authState, setAuthState] = useState({
     phase: "loading", // "loading" | "done" | "error" | "ready"
     authenticated: false,
@@ -72,8 +74,15 @@ function AppShell() {
     lockState: null,
   });
 
+  useEffect(() => {
+    const onWaking = (e) => setWaking(Boolean(e?.detail?.waking));
+    window.addEventListener("investtrack:server-waking", onWaking);
+    return () => window.removeEventListener("investtrack:server-waking", onWaking);
+  }, []);
+
   const checkAuth = useCallback(async () => {
     const startTime = Date.now();
+    setLoaderError("");
     setAuthState((prev) => ({ ...prev, phase: "loading" }));
     try {
       const res = await api.getAuthMe();
@@ -91,7 +100,12 @@ function AppShell() {
       setTimeout(() => {
         setAuthState((prev) => ({ ...prev, phase: "ready" }));
       }, 360);
-    } catch {
+    } catch (err) {
+      setLoaderError(
+        err?.isColdStartTimeout
+          ? "Server is taking too long"
+          : "Can't reach the server. Make sure the backend is running"
+      );
       setAuthState((prev) => ({
         ...prev,
         phase: "error",
@@ -183,8 +197,35 @@ function AppShell() {
       <div className="film-grain" aria-hidden="true" />
 
       <div className="ui-layer">
+        {waking && authState.phase === "ready" && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              position: "fixed",
+              bottom: "1rem",
+              right: "1rem",
+              zIndex: 60,
+              padding: "0.6rem 1rem",
+              borderRadius: "999px",
+              background: "var(--surface-glass)",
+              backdropFilter: "blur(12px)",
+              border: "1px solid var(--border)",
+              boxShadow: "var(--shadow-md)",
+              fontSize: "0.84rem",
+              fontWeight: 600,
+            }}
+          >
+            Waking up the server, this can take up to a minute…
+          </div>
+        )}
         {authState.phase !== "ready" ? (
-          <WealthLoader status={authState.phase} onRetry={checkAuth} />
+          <WealthLoader
+            status={authState.phase}
+            waking={waking}
+            errorMessage={loaderError}
+            onRetry={checkAuth}
+          />
         ) : !authState.authenticated ? (
           <LoginFlow
             needsSetup={authState.needsSetup}

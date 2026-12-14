@@ -24,7 +24,7 @@ from .store import get_store
 
 logger = logging.getLogger("investtrack.security")
 
-_ph = PasswordHasher()
+_ph = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
 
 SESSION_COOKIE_NAME = "investtrack_session"
 CSRF_COOKIE_NAME = "investtrack_csrf"
@@ -39,9 +39,12 @@ OTP_EXPIRY_MINUTES = 10
 
 
 def _load_secret_key() -> str:
-    env_key = os.getenv("INVESTTRACK_SECRET_KEY")
+    env_key = os.getenv("INVESTTRACK_SECRET_KEY") or os.getenv("SECRET_KEY")
     if env_key and len(env_key) >= 16:
         return env_key
+    logger.warning(
+        "INVESTTRACK_SECRET_KEY / SECRET_KEY not set; sessions will not survive ephemeral disk restarts."
+    )
     secret_file = os.path.join(BASE_DIR, ".secret_key")
     if os.path.isfile(secret_file):
         with open(secret_file, "r", encoding="utf-8") as f:

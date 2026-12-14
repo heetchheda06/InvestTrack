@@ -1,4 +1,7 @@
+import logging
 import os
+import signal
+import time
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
@@ -24,7 +27,20 @@ from .routers import (
     transactions,
 )
 from .security import require_authenticated_session
-from .store import MongoStore, SQLStore
+from .store import MongoStore, SQLStore, close_mongo, ping_mongo
+
+logger = logging.getLogger("investtrack.app")
+
+
+def _get_memory_mb() -> float:
+    try:
+        import resource
+
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # Linux returns KB; macOS returns bytes
+        return round(rss / (1024.0 * 1024.0) if rss > 10_000_000 else rss / 1024.0, 2)
+    except Exception:
+        return 0.0
 
 
 @event.listens_for(engine, "connect")
@@ -112,7 +128,22 @@ def _ensure_sqlite_columns():
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    if not os.getenv("MONGODB_URI"):
+    def _handle_sigterm(signum, _frame):
+        logger.info("Received signal %s; shutting down gracefully...", signum)
+
+    try:
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+    except (ValueError, OSError):
+        pass
+
+    require_mongo = os.getenv("REQUIRE_MONGODB", "false").lower() == "true"
+    mongo_uri = os.getenv("MONGODB_URI")
+    if require_mongo and not mongo_uri:
+        raise RuntimeError(
+            "MONGODB_URI is required when REQUIRE_MONGODB=true. Configure MONGODB_URI in Render environment variables."
+        )
+
+    if not mongo_uri:
         Base.metadata.create_all(bind=engine)
         _ensure_sqlite_columns()
         db = SessionLocal()
@@ -123,10 +154,21 @@ async def lifespan(_app: FastAPI):
         finally:
             db.close()
     else:
+        try:
+            ping_mongo()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Failed to connect to MongoDB Atlas (check MONGODB_URI and IP allowlist): {exc}"
+            ) from exc
         mst = MongoStore()
         mst.migrate_removed_asset_types()
         mst.migrate_family_profiles()
-    yield
+
+    logger.info("InvestTrack startup complete (RSS ~%.2f MB)", _get_memory_mb())
+    try:
+        yield
+    finally:
+        close_mongo()
 
 
 app = FastAPI(
@@ -183,7 +225,29 @@ async def add_security_headers(request: Request, call_next):
 
 @app.get("/api/health")
 def health_check():
-    return {"status": "ok", "app": "InvestTrack"}
+    return {"status": "ok"}
+
+
+@app.get("/api/health/db")
+def health_check_db():
+    started = time.perf_counter()
+    if os.getenv("MONGODB_URI"):
+        try:
+            ping_mongo()
+            latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            return {"status": "ok", "db": "mongodb", "latency_ms": latency_ms}
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"MongoDB ping failed: {exc}",
+            ) from exc
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        return {"status": "ok", "db": "sqlite", "latency_ms": latency_ms}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"SQLite check failed: {exc}") from exc
 
 
 protected = [Depends(require_authenticated_session)]
