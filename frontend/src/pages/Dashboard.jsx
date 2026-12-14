@@ -343,7 +343,7 @@ export default function Dashboard() {
 
         <TiltCard className="kpi-card">
           <div className="kpi-card-head">
-            <span className="kpi-label">Portfolio XIRR</span>
+            <span className="kpi-label" title="Your yearly return, adjusted for when you invested">Portfolio XIRR</span>
             <span className="kpi-icon-chip">
               <Percent size={16} />
             </span>

@@ -192,9 +192,9 @@ def test_frontend_error_handling_4xx_vs_503_reconnecting(tmp_path):
             # Test 401, 403, 409, 429 on step1 -> never shows reconnecting, shows real message
             for status_code, detail, expected_sub in (
                 (401, "Incorrect details", "Incorrect details"),
-                (403, "Verification failed, please try again", "Verification failed, please try again"),
+                (403, "Verification failed, please try again", "We couldn't confirm the security check. Please try again."),
                 (409, "Account conflict", "Account conflict"),
-                (429, "Too many failed attempts. Locked for 14m 59s.", "Locked for 14m 59s"),
+                (429, "Too many failed attempts. Locked for 14m 59s.", "Too many attempts"),
             ):
                 page.unroute("**/api/auth/step1")
                 page.route("**/api/auth/step1", make_step1_handler(status_code, detail))

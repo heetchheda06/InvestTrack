@@ -482,7 +482,7 @@ export default function LoginFlow({
           </div>
           <div className="auth-feature-item">
             <Lock size={17} />
-            <span>100% local SQLite storage &amp; AES-256 encrypted backups</span>
+            <span>Private storage &amp; password-protected saved copies</span>
           </div>
         </div>
       </aside>
@@ -584,7 +584,7 @@ export default function LoginFlow({
           <form onSubmit={handleCreateAccount} className="auth-form">
             <h2 className="auth-title">Create your account</h2>
             <p className="auth-sub">
-              First-time setup. Your portfolio is encrypted and protected behind 3-step verification.
+              Set up your account to keep all your investments in one safe place.
             </p>
             <div className="form-group">
               <label className="form-label" htmlFor="setup-name">Full Name</label>
@@ -724,10 +724,10 @@ export default function LoginFlow({
         {view === "recovery_codes" && (
           <div className="auth-form">
             <h2 className="auth-title" style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
-              <ShieldCheck size={20} className="text-gain" /> Save your recovery codes
+              <ShieldCheck size={20} className="text-gain" /> Save your backup codes
             </h2>
             <p className="auth-sub">
-              Each code can be used once to recover your password or PIN if email OTP is unavailable. They will not be shown again.
+              Each code works once to recover your password or PIN if email verification isn&apos;t available. They will not be shown again.
             </p>
             <div className="recovery-grid">
               {recoveryCodes.map((c) => (
@@ -881,13 +881,13 @@ export default function LoginFlow({
         {view === "totp" && (
           <form onSubmit={handleTotpSubmit} className="auth-form">
             <h2 className="auth-title" style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
-              <ShieldCheck size={18} /> Two-Factor Authentication
+              <ShieldCheck size={18} /> Extra security code
             </h2>
             <p className="auth-sub">
-              Enter the 6-digit code from your authenticator app, or an 8-character backup code.
+              Enter the 6-digit code from your phone app, or one of your backup codes.
             </p>
             <div className="form-group">
-              <label className="form-label" htmlFor="totp-code">Authenticator or Backup Code</label>
+              <label className="form-label" htmlFor="totp-code">Security code or backup code</label>
               <input
                 id="totp-code"
                 className="input"
@@ -923,7 +923,7 @@ export default function LoginFlow({
           <form onSubmit={handleResetPassword} className="auth-form">
             <h2 className="auth-title">Reset Password</h2>
             <p className="auth-sub">
-              Request a 6-digit email OTP (or enter a one-time recovery code).
+              Get a 6-digit verification code by email (or use a backup code).
             </p>
             <div className="form-group">
               <label className="form-label">Email or Username</label>
@@ -941,12 +941,12 @@ export default function LoginFlow({
                   disabled={loading || !turnstileReady}
                   onClick={() => handleSendOtp("reset_password")}
                 >
-                  {otpSent ? "Resend OTP" : "Send OTP"}
+                  {otpSent ? "Resend code" : "Send code"}
                 </button>
               </div>
             </div>
             <div className="form-group">
-              <label className="form-label">6-Digit OTP or Recovery Code</label>
+              <label className="form-label">6-digit verification code or backup code</label>
               <input
                 className="input"
                 required
@@ -984,7 +984,7 @@ export default function LoginFlow({
           <form onSubmit={handleResetPin} className="auth-form">
             <h2 className="auth-title">Reset PIN</h2>
             <p className="auth-sub">
-              Verify with your account password, email OTP, or recovery code.
+              Verify it&apos;s you with your password, an email code, or a backup code.
             </p>
             <div className="form-group">
               <label className="form-label">Email or Username</label>
@@ -1002,7 +1002,7 @@ export default function LoginFlow({
                   disabled={loading || !turnstileReady}
                   onClick={() => handleSendOtp("reset_pin")}
                 >
-                  Send OTP
+                  Send code
                 </button>
               </div>
             </div>
@@ -1013,8 +1013,8 @@ export default function LoginFlow({
                 value={pinVerifyType}
                 onChange={(e) => setPinVerifyType(e.target.value)}
               >
-                <option value="otp">6-Digit Email OTP</option>
-                <option value="recovery">One-Time Recovery Code</option>
+                <option value="otp">6-digit email code</option>
+                <option value="recovery">One-time backup code</option>
                 <option value="password">Account Password</option>
               </select>
             </div>
@@ -1023,8 +1023,8 @@ export default function LoginFlow({
                 {pinVerifyType === "password"
                   ? "Account Password"
                   : pinVerifyType === "recovery"
-                  ? "Recovery Code"
-                  : "6-Digit OTP"}
+                  ? "Backup code"
+                  : "6-digit verification code"}
               </label>
               <input
                 type={pinVerifyType === "password" ? "password" : "text"}
@@ -1058,7 +1058,7 @@ export default function LoginFlow({
           <form onSubmit={handleVerifyIdentity} className="auth-form">
             <h2 className="auth-title">Find Email / Username</h2>
             <p className="auth-sub">
-              Enter whichever you remember to receive an OTP, or use a recovery code.
+              Enter the email or username you remember to get a verification code, or use a backup code.
             </p>
             <div className="form-group">
               <label className="form-label">Known Email or Username</label>
@@ -1076,12 +1076,12 @@ export default function LoginFlow({
                   disabled={loading || !turnstileReady}
                   onClick={() => handleSendOtp("forgot_identity")}
                 >
-                  Send OTP
+                  Send code
                 </button>
               </div>
             </div>
             <div className="form-group">
-              <label className="form-label">6-Digit OTP or Recovery Code</label>
+              <label className="form-label">6-digit verification code or backup code</label>
               <input
                 className="input"
                 required

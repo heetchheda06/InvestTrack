@@ -128,7 +128,7 @@ def test_turnstile_widget_renders_on_protected_forms(live_server_url):
         # 3. Forgot password -> renders Turnstile widget & Send OTP gated until token
         page.get_by_role("button", name="Forgot password?").click()
         page.wait_for_selector('[data-testid="turnstile-widget"]')
-        otp_btn = page.get_by_role("button", name="Send OTP")
+        otp_btn = page.get_by_role("button", name="Send code")
         assert otp_btn.is_disabled()
         page.evaluate("window.__tsCb('ui-tok-2')")
         assert otp_btn.is_enabled()

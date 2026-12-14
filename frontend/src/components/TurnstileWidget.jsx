@@ -69,11 +69,11 @@ export default function TurnstileWidget({ onToken, resetKey = 0 }) {
           onToken?.(token);
         },
         "expired-callback": () =>
-          autoReset("Security check expired. Refreshing verification..."),
+          autoReset("Quick security check expired. Refreshing..."),
         "timeout-callback": () =>
-          autoReset("Security check timed out. Refreshing verification..."),
+          autoReset("Quick security check timed out. Refreshing..."),
         "error-callback": () =>
-          autoReset("Verification widget encountered an error. Retrying..."),
+          autoReset("Quick security check didn't work. Retrying..."),
       });
     };
 
@@ -87,7 +87,7 @@ export default function TurnstileWidget({ onToken, resetKey = 0 }) {
     const loadTimer = setTimeout(() => {
       if (!cancelled && !window.turnstile) {
         setLoadFailed(true);
-        setStatusMsg("Verification widget timed out loading.");
+        setStatusMsg("Quick security check took too long to load.");
       }
     }, 10000);
 
@@ -113,7 +113,7 @@ export default function TurnstileWidget({ onToken, resetKey = 0 }) {
     script.onerror = () => {
       clearTimeout(loadTimer);
       setLoadFailed(true);
-      setStatusMsg("Verification widget failed to load. Check your connection or content blocker.");
+      setStatusMsg("Quick security check didn't load. Check your connection or ad blocker.");
     };
     document.head.appendChild(script);
 
@@ -136,7 +136,7 @@ export default function TurnstileWidget({ onToken, resetKey = 0 }) {
           background: "rgba(245, 158, 11, 0.1)",
         }}
       >
-        Security check is not configured
+        Security check is not ready yet.
       </div>
     );
   }

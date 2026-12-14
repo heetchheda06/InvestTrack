@@ -44,7 +44,7 @@ export default function AlertsPanel({ alerts = [], onRefresh, compact = false })
     setBusyKey(key);
     try {
       await api.dismissAlert(alert.investment_id, alert.alert_type);
-      showToast("Alert dismissed.");
+      showToast("Alert hidden.");
       onRefresh?.();
     } catch (err) {
       showToast(err.message, "error");
@@ -58,7 +58,7 @@ export default function AlertsPanel({ alerts = [], onRefresh, compact = false })
     setBusyKey(key);
     try {
       await api.snoozeAlert(alert.investment_id, alert.alert_type, 7);
-      showToast("Alert snoozed for 7 days.");
+      showToast("We'll remind you again in 7 days.");
       onRefresh?.();
     } catch (err) {
       showToast(err.message, "error");
@@ -150,9 +150,9 @@ export default function AlertsPanel({ alerts = [], onRefresh, compact = false })
                         className="btn btn-secondary btn-sm"
                         disabled={isBusy}
                         onClick={() => handleSnooze(a)}
-                        title="Snooze for 7 days"
+                        title="Remind me in 7 days"
                       >
-                        <Clock size={13} /> Snooze 7d
+                        <Clock size={13} /> Remind in 7d
                       </button>
                     )}
 
@@ -161,7 +161,7 @@ export default function AlertsPanel({ alerts = [], onRefresh, compact = false })
                         className="btn btn-ghost btn-sm"
                         disabled={isBusy}
                         onClick={() => handleSnooze(a)}
-                        title="Snooze for 7 days"
+                        title="Remind me in 7 days"
                       >
                         <Clock size={13} /> 7d
                       </button>
@@ -171,11 +171,11 @@ export default function AlertsPanel({ alerts = [], onRefresh, compact = false })
                       className="btn btn-ghost btn-sm"
                       disabled={isBusy}
                       onClick={() => handleDismiss(a)}
-                      title="Dismiss alert"
-                      aria-label="Dismiss alert"
+                      title="Hide alert"
+                      aria-label="Hide alert"
                     >
                       {compact ? <X size={14} /> : <BellOff size={13} />}
-                      {!compact && " Dismiss"}
+                      {!compact && " Hide"}
                     </button>
                   </div>
                 </div>

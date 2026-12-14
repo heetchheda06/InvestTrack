@@ -281,13 +281,13 @@ def get_current_user(
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required.",
+            detail="Please sign in to continue.",
         )
     payload = decode_session_token(token)
     if not payload or not payload.get("sub"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session expired or invalid. Please sign in again.",
+            detail="You've been signed out for safety. Please sign in again.",
         )
     sid = payload.get("sid")
     if sid:
@@ -295,14 +295,14 @@ def get_current_user(
         if not sess or sess.revoked:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Session has been revoked. Please sign in again.",
+                detail="You've been signed out for safety. Please sign in again.",
             )
         request.state.session_id = sid
     user = store.get_user_by_id(int(payload["sub"]))
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session invalid.",
+            detail="You've been signed out for safety. Please sign in again.",
         )
     return user
 
@@ -435,14 +435,14 @@ def send_otp_email(to_email: str, otp: str, purpose: str) -> None:
     ist_now = datetime.now(_IST).strftime("%Y-%m-%d %H:%M:%S IST")
 
     msg = EmailMessage()
-    msg["Subject"] = f"InvestTrack Verification Code ({purpose.replace('_', ' ').title()})"
+    msg["Subject"] = "Your InvestTrack verification code"
     msg["From"] = smtp_from
     msg["To"] = to_email
     msg.set_content(
         f"Your InvestTrack 6-digit verification code is: {otp}\n\n"
-        f"Time: {ist_now}\n"
-        f"It expires in {OTP_EXPIRY_MINUTES} minutes and can only be used once.\n\n"
-        f"This wasn't me: If you did not request this code, sign in immediately, revoke all active sessions, and change your password and PIN."
+        f"Sent at: {ist_now}\n"
+        f"This code works once and expires in {OTP_EXPIRY_MINUTES} minutes.\n\n"
+        f"This wasn't me? Open InvestTrack, sign out everywhere under Settings, and change your password and PIN right away."
     )
 
     last_exc: Optional[Exception] = None
@@ -486,16 +486,16 @@ def send_security_alert_email(
     ist_now = datetime.now(_IST).strftime("%Y-%m-%d %H:%M:%S IST")
 
     msg = EmailMessage()
-    msg["Subject"] = f"InvestTrack Security Alert: {event_title}"
+    msg["Subject"] = f"InvestTrack Alert: {event_title}"
     msg["From"] = smtp_from
     msg["To"] = to_email
     device_line = f"Device / Browser: {device_info}\n" if device_info else ""
     msg.set_content(
-        f"Security Alert: {event_title}\n\n"
+        f"Account Alert: {event_title}\n\n"
         f"{details}\n"
         f"{device_line}"
         f"Time (IST): {ist_now}\n\n"
-        f"This wasn't me? Open InvestTrack -> Settings -> Logged-in Devices, click 'Log out everywhere', and change your password, PIN, and 2FA settings immediately."
+        f"This wasn't me? Open InvestTrack, go to Settings -> Where you're signed in, click 'Sign out everywhere', and change your password and PIN right away."
     )
 
     def _deliver() -> bool:

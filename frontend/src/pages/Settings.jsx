@@ -81,14 +81,14 @@ export default function Settings({ user, onUserUpdated }) {
   const handleEncryptedBackup = async (e) => {
     e.preventDefault();
     if (backupPw.length < 8) {
-      showToast("Backup password must be at least 8 characters.", "error");
+      showToast("Please choose a password with at least 8 characters.", "error");
       return;
     }
     setBackupLoading(true);
     try {
       await api.downloadEncryptedBackup(backupPw, backupScope);
       setBackupPw("");
-      showToast("Encrypted backup downloaded.");
+      showToast("Protected copy downloaded.");
     } catch (err) {
       showToast(formatApiError(err), "error");
     } finally {
@@ -99,12 +99,12 @@ export default function Settings({ user, onUserUpdated }) {
   const handleEncryptedRestore = async (e) => {
     e.preventDefault();
     if (!restoreFile) {
-      showToast("Select an encrypted .enc backup file.", "error");
+      showToast("Please select your saved copy file.", "error");
       return;
     }
     if (
       !window.confirm(
-        "Restoring a backup will replace all current investments and transactions. Continue?"
+        "Bringing back saved data will replace all current investments and transactions. Continue?"
       )
     ) {
       return;
@@ -122,7 +122,7 @@ export default function Settings({ user, onUserUpdated }) {
       setRestoreAccountPw("");
       if (fileInputRef.current) fileInputRef.current.value = "";
       showToast(
-        `Restored ${res.restored_investments} investments and ${res.restored_transactions} transactions.`
+        `Brought back ${res.restored_investments} investments and ${res.restored_transactions} transactions.`
       );
     } catch (err) {
       showToast(formatApiError(err), "error");
@@ -184,9 +184,9 @@ export default function Settings({ user, onUserUpdated }) {
         <div className="pref-grid">
           <label className="pref-row">
             <div>
-              <div style={{ fontWeight: 600 }}>Reduce effects</div>
+              <div style={{ fontWeight: 600 }}>Simpler look (faster on slow devices)</div>
               <div className="text-muted" style={{ fontSize: "0.82rem" }}>
-                Disables 3D WebGL canvas, tilt parallax, and particle bursts for battery savings.
+                Turns off background 3D animations to save battery and speed up older devices.
               </div>
             </div>
             <input
@@ -195,7 +195,7 @@ export default function Settings({ user, onUserUpdated }) {
               checked={reduceEffects}
               onChange={(e) => {
                 setReduceEffects(e.target.checked);
-                showToast(e.target.checked ? "3D effects reduced." : "3D effects enabled.");
+                showToast(e.target.checked ? "Simpler look turned on." : "Full visual effects turned on.");
               }}
             />
           </label>
@@ -236,7 +236,7 @@ export default function Settings({ user, onUserUpdated }) {
               <div style={{ fontWeight: 600 }}>Email &amp; App Password</div>
               <div className="text-muted" style={{ fontSize: "0.82rem" }}>
                 {user?.has_app_password
-                  ? "Configured (used for Step 3 & Backup/Restore)"
+                  ? "Set up (used when signing in and saving copies)"
                   : "Not set"}
               </div>
             </div>
@@ -357,7 +357,7 @@ export default function Settings({ user, onUserUpdated }) {
               <div style={{ fontWeight: 600 }}>Email &amp; App Password</div>
               <div className="text-muted" style={{ fontSize: "0.82rem" }}>
                 {user?.has_app_password
-                  ? "Configured (used for Step 3 & Backup/Restore)"
+                  ? "Set up (used when signing in and saving copies)"
                   : "Not set"}
               </div>
             </div>
@@ -404,53 +404,53 @@ export default function Settings({ user, onUserUpdated }) {
       <div className="grid-2">
         <div className="card">
           <div className="card-title">
-            <span>Encrypted Backup</span>
+            <span>Save a copy of my data</span>
             <Shield size={16} className="text-muted" />
           </div>
           <p className="text-muted" style={{ fontSize: "0.86rem", marginBottom: "0.9rem" }}>
-            Your portfolio data is encrypted with AES-256-GCM before download.
+            Your portfolio records are protected with a password before downloading.
           </p>
           <form onSubmit={handleEncryptedBackup} className="auth-form">
             {profiles.length > 1 && (
               <div className="form-group">
-                <label className="form-label">Backup Scope</label>
+                <label className="form-label">What to save</label>
                 <select
                   className="select"
                   value={backupScope}
                   onChange={(e) => setBackupScope(e.target.value)}
                 >
                   <option value="profile">
-                    Active Profile ({activeProfile?.name || "Self"})
+                    Current family member ({activeProfile?.name || "Self"})
                   </option>
-                  <option value="family">Whole Family (all unlocked profiles)</option>
+                  <option value="family">Whole family (all unlocked members)</option>
                 </select>
               </div>
             )}
             <div className="form-group">
-              <label className="form-label">Backup Encryption Password (min 8 chars)</label>
+              <label className="form-label">Password for this copy (min 8 chars)</label>
               <PasswordInput
                 value={backupPw}
                 onChange={setBackupPw}
-                placeholder="Choose a strong backup password"
+                placeholder="Choose a strong password"
                 autoComplete="new-password"
               />
             </div>
             <button type="submit" className="btn btn-primary" disabled={backupLoading}>
               <Download size={15} />{" "}
-              {backupLoading ? "Encrypting..." : "Download Encrypted Backup"}
+              {backupLoading ? "Preparing..." : "Download protected copy"}
             </button>
           </form>
         </div>
 
         <div className="card">
           <div className="card-title">
-            <span>Restore Encrypted Backup</span>
+            <span>Bring back my saved data</span>
             <Upload size={16} className="text-muted" />
           </div>
           <form onSubmit={handleEncryptedRestore} className="auth-form">
             {profiles.length > 1 && (
               <div className="form-group">
-                <label className="form-label">Restore Into Profile</label>
+                <label className="form-label">Bring back into</label>
                 <select
                   className="select"
                   value={restoreTargetId || activeProfile?.id || ""}
@@ -467,7 +467,7 @@ export default function Settings({ user, onUserUpdated }) {
               </div>
             )}
             <div className="form-group">
-              <label className="form-label">Backup File (.enc)</label>
+              <label className="form-label">Saved copy file (.enc)</label>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -477,24 +477,24 @@ export default function Settings({ user, onUserUpdated }) {
               />
             </div>
             <div className="form-group">
-              <label className="form-label">Backup Decryption Password</label>
+              <label className="form-label">Password used for this copy</label>
               <PasswordInput
                 value={restoreBackupPw}
                 onChange={setRestoreBackupPw}
-                placeholder="Password used when creating backup"
+                placeholder="Password used when saving this copy"
               />
             </div>
             <div className="form-group">
-              <label className="form-label">Confirm Account Password</label>
+              <label className="form-label">Confirm your InvestTrack password</label>
               <PasswordInput
                 value={restoreAccountPw}
                 onChange={setRestoreAccountPw}
-                placeholder="Your InvestTrack account password"
+                placeholder="Your InvestTrack password"
               />
             </div>
             <button type="submit" className="btn btn-danger" disabled={restoreLoading}>
               <Upload size={15} />{" "}
-              {restoreLoading ? "Restoring..." : "Re-authenticate & Restore"}
+              {restoreLoading ? "Bringing back data..." : "Verify & bring back data"}
             </button>
           </form>
         </div>

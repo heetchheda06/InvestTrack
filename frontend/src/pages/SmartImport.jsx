@@ -39,10 +39,10 @@ function formatBytes(bytes) {
 }
 
 function ConfidenceBadge({ score }) {
-  const pct = Math.round((score || 0) * 100);
   const cls =
     score >= 0.85 ? "badge-gain" : score >= 0.6 ? "badge-warn" : "badge-loss";
-  return <span className={`badge ${cls}`}>{pct}% conf</span>;
+  const label = score >= 0.85 ? "Looks right" : "Please double-check this";
+  return <span className={`badge ${cls}`}>{label}</span>;
 }
 
 export default function SmartImport() {
@@ -270,7 +270,7 @@ export default function SmartImport() {
             Smart Import
           </h1>
           <p className="page-subtitle">
-            Upload broker statements, Excel/CSV, PDFs, Word docs, or screenshots — review before saving
+            We read your statements and sort them for you — review before saving
           </p>
         </div>
         <button
@@ -370,7 +370,7 @@ export default function SmartImport() {
               Drag &amp; drop investment files here, or click to browse
             </div>
             <div className="text-muted" style={{ fontSize: "0.85rem" }}>
-              Supports .xlsx, .xls, .csv, .pdf (text &amp; scanned), .docx, .doc, .txt, .png, .jpg · Max 10 files (20 MB each)
+              Supports spreadsheets, PDFs, Word docs, text files, and screenshots · Up to 10 files (20 MB each)
             </div>
             <input
               ref={inputRef}
@@ -439,7 +439,7 @@ export default function SmartImport() {
                 style={{ marginTop: 3 }}
               />
               <span>
-                I understand that extracted document content (with PAN, Aadhaar, and account numbers masked) is sent to an AI service for extraction and categorisation.
+                I understand that the text in my files (with PAN, Aadhaar, and account numbers hidden) is read automatically to sort my investments.
               </span>
             </label>
             <div className="text-muted" style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.8rem" }}>
@@ -455,7 +455,7 @@ export default function SmartImport() {
               disabled={scanning || files.length === 0}
               onClick={handleScan}
             >
-              <Sparkles size={16} /> {scanning ? "Scanning..." : "Scan with AI"}
+              <Sparkles size={16} /> {scanning ? "Reading files..." : "Read my files"}
             </button>
           </div>
 
@@ -551,7 +551,7 @@ export default function SmartImport() {
                 className="btn btn-secondary btn-sm"
                 onClick={handleSelectHighConfidence}
               >
-                Select all high-confidence
+                Select all that look right
               </button>
               <button
                 type="button"
@@ -686,7 +686,7 @@ export default function SmartImport() {
                           }
                         >
                           <option value="create">Create new</option>
-                          {it.duplicate_of_id && <option value="merge">Merge transactions</option>}
+                          {it.duplicate_of_id && <option value="merge">Add to existing</option>}
                           {it.duplicate_of_id && <option value="update">Update existing</option>}
                           <option value="skip">Skip</option>
                         </select>

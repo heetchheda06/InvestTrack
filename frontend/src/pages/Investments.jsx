@@ -321,7 +321,7 @@ export default function Investments() {
             </span>
           </div>
           <div className="tab-summary-item">
-            <span className="tab-summary-label">XIRR</span>
+            <span className="tab-summary-label" title="Your yearly return, adjusted for when you invested">XIRR</span>
             <span
               className={`tab-summary-value ${
                 tabSummary.xirr !== null ? pnlClass(tabSummary.xirr) : "text-muted"
@@ -505,7 +505,7 @@ export default function Investments() {
                       </th>
                     )}
 
-                    {!isFdTab && !isLicTab && <th className="text-right">XIRR</th>}
+                    {!isFdTab && !isLicTab && <th className="text-right" title="Your yearly return, adjusted for when you invested">XIRR</th>}
 
                     <th>Status</th>
                     <th className="text-right">Actions</th>

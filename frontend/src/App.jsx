@@ -103,8 +103,8 @@ function AppShell() {
     } catch (err) {
       setLoaderError(
         err?.isColdStartTimeout
-          ? "Server is taking too long"
-          : "Can't reach the server. Make sure the backend is running"
+          ? "This is taking longer than usual. Please try again."
+          : "We couldn't connect. Please check your internet and try again."
       );
       setAuthState((prev) => ({
         ...prev,

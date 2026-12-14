@@ -1,13 +1,9 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, RefreshCw, TrendingUp } from "lucide-react";
+import { COPY } from "../copy/messages";
 import { useScene } from "../context/SceneContext";
 
-const MESSAGES = [
-  "Securing your session…",
-  "Counting your coins…",
-  "Updating your portfolio…",
-  "Growing your wealth…",
-];
+const MESSAGES = COPY.loader.messages;
 
 export default function WealthLoader({
   status = "loading",
@@ -174,7 +170,7 @@ export default function WealthLoader({
               </span>
             </div>
             <button type="button" className="btn btn-primary" onClick={onRetry}>
-              <RefreshCw size={15} /> Retry
+              <RefreshCw size={15} /> {COPY.loader.retry}
             </button>
           </div>
         ) : (
@@ -190,7 +186,7 @@ export default function WealthLoader({
                 {isDone
                   ? "Ready!"
                   : waking
-                  ? "Waking up the server, this can take up to a minute…"
+                  ? COPY.loader.waking
                   : MESSAGES[msgIndex]}
               </span>
             </div>
@@ -198,7 +194,7 @@ export default function WealthLoader({
         )}
 
         <p className="wealth-tip">
-          Tip: SIPs work best when you stay consistent.
+          {COPY.loader.tip}
         </p>
       </div>
     </div>

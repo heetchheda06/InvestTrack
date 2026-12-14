@@ -904,7 +904,7 @@ def enable_2fa(
     )
     updated = store.get_user_by_id(user.id)
     return {
-        "message": "Two-factor authentication enabled.",
+        "message": "Extra security code turned on.",
         "backup_codes": backup_codes,
         "user": _user_profile(updated),
     }
@@ -944,7 +944,7 @@ def disable_2fa(
         device_info=dev,
     )
     updated = store.get_user_by_id(user.id)
-    return {"message": "Two-factor authentication disabled.", "user": _user_profile(updated)}
+    return {"message": "Extra security code turned off.", "user": _user_profile(updated)}
 
 
 @router.post("/refresh")
@@ -1159,7 +1159,7 @@ def request_otp(payload: ForgotOtpRequest, request: Request, store=Depends(get_s
             logger.error("Failed to send OTP email: %s", exc)
 
     return {
-        "message": "If an account matches, a 6-digit verification code has been sent."
+        "message": "If an account matches, we've sent a 6-digit verification code."
     }
 
 

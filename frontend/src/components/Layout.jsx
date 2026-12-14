@@ -288,8 +288,8 @@ export default function Layout({ children, user, onLock, onLogout }) {
           <button
             className="btn btn-ghost btn-sm"
             onClick={() => navigate("/settings")}
-            title="Encrypted Backup & Restore"
-            aria-label="Encrypted Backup & Restore"
+            title="Save or bring back your data"
+            aria-label="Save or bring back your data"
           >
             <HardDriveDownload size={16} />
           </button>
@@ -387,7 +387,7 @@ export default function Layout({ children, user, onLock, onLogout }) {
                     onLock();
                   }}
                 >
-                  <Lock size={15} /> Lock app
+                  <Lock size={15} /> Lock for now
                 </button>
                 <button
                   type="button"
@@ -398,7 +398,7 @@ export default function Layout({ children, user, onLock, onLogout }) {
                     onLogout();
                   }}
                 >
-                  <LogOut size={15} /> Log out
+                  <LogOut size={15} /> Sign out
                 </button>
               </div>
             )}
@@ -609,7 +609,7 @@ export default function Layout({ children, user, onLock, onLogout }) {
                   navigate("/settings");
                 }}
               >
-                <SettingsIcon size={17} /> Settings &amp; Backup
+                <SettingsIcon size={17} /> Settings &amp; Saved Data
               </button>
               <button
                 type="button"
@@ -633,7 +633,7 @@ export default function Layout({ children, user, onLock, onLogout }) {
                   onLock?.();
                 }}
               >
-                <Lock size={17} /> Lock App
+                <Lock size={17} /> Lock for now
               </button>
               <button
                 type="button"

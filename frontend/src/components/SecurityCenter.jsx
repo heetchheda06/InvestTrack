@@ -78,7 +78,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
       setSetupData(null);
       setTotpVerifyCode("");
       onUserUpdated?.(res.user);
-      showToast("Two-factor authentication enabled!", "success");
+      showToast("Extra security code turned on!", "success");
       loadSecurityData();
     } catch (err) {
       showToast(formatApiError(err), "error");
@@ -95,7 +95,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
       setDisablePw("");
       setDisableCode("");
       onUserUpdated?.(res.user);
-      showToast("Two-factor authentication disabled.", "success");
+      showToast("Extra security code turned off.", "success");
       loadSecurityData();
     } catch (err) {
       showToast(formatApiError(err), "error");
@@ -175,15 +175,15 @@ export default function SecurityCenter({ user, onUserUpdated }) {
           <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
             <ShieldAlert size={20} style={{ color: "var(--amber, #f59e0b)", flexShrink: 0 }} />
             <div>
-              <div style={{ fontWeight: 600 }}>Protect your portfolio with 2FA</div>
+              <div style={{ fontWeight: 600 }}>Protect your portfolio with an extra security code</div>
               <div className="text-muted" style={{ fontSize: "0.84rem" }}>
-                Add an authenticator app (Google Authenticator, Authy, Microsoft Authenticator) for extra sign-in protection.
+                Use Google Authenticator, Authy, or Microsoft Authenticator for an extra layer of safety when signing in.
               </div>
             </div>
           </div>
           {!setupData && (
             <button type="button" className="btn btn-primary btn-sm" onClick={handleStart2fa} disabled={totpBusy}>
-              Enable 2FA
+              Turn on
             </button>
           )}
         </div>
@@ -193,23 +193,23 @@ export default function SecurityCenter({ user, onUserUpdated }) {
         {/* Two-Factor Authentication */}
         <div className="card">
           <div className="card-title">
-            <span>Two-Factor Authentication (TOTP)</span>
+            <span>Extra security code from your phone app</span>
             <ShieldCheck size={16} className="text-muted" />
           </div>
           {user?.totp_enabled ? (
             <form onSubmit={handleDisable2fa} className="auth-form">
               <div className="badge badge-gain" style={{ alignSelf: "flex-start" }}>
-                2FA Enabled
+                Turned on
               </div>
               <p className="text-muted" style={{ fontSize: "0.84rem" }}>
-                Your account requires an authenticator code after Step 3 password verification.
+                Your account asks for a 6-digit phone app code after your password.
               </p>
               <div className="form-group">
-                <label className="form-label">Confirm Password to Disable</label>
+                <label className="form-label">Confirm Password to Turn Off</label>
                 <PasswordInput value={disablePw} onChange={setDisablePw} placeholder="Account password" />
               </div>
               <div className="form-group">
-                <label className="form-label">Current 6-digit 2FA or Backup Code</label>
+                <label className="form-label">Current 6-digit code or backup code</label>
                 <input
                   className="input"
                   value={disableCode}
@@ -219,7 +219,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
                 />
               </div>
               <button type="submit" className="btn btn-danger btn-sm" disabled={totpBusy}>
-                {totpBusy ? "Disabling..." : "Disable 2FA"}
+                {totpBusy ? "Turning off..." : "Turn off"}
               </button>
             </form>
           ) : setupData ? (
@@ -230,7 +230,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
               <div style={{ display: "flex", justifyContent: "center", padding: "0.5rem 0" }}>
                 <img
                   src={setupData.qr_code_data_url}
-                  alt="TOTP QR Code"
+                  alt="Phone app setup QR code"
                   style={{ width: 168, height: 168, borderRadius: 12, background: "#fff", padding: 6 }}
                 />
               </div>
@@ -243,7 +243,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
                     className="btn btn-secondary btn-sm"
                     onClick={() => {
                       navigator.clipboard?.writeText(setupData.secret);
-                      showToast("Secret key copied.", "success");
+                      showToast("Setup key copied.", "success");
                     }}
                   >
                     <Copy size={14} />
@@ -262,7 +262,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
               </div>
               <div style={{ display: "flex", gap: "0.5rem" }}>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={totpBusy}>
-                  Verify &amp; Enable 2FA
+                  Verify &amp; Turn On
                 </button>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSetupData(null)}>
                   Cancel
@@ -272,10 +272,10 @@ export default function SecurityCenter({ user, onUserUpdated }) {
           ) : (
             <div>
               <p className="text-muted" style={{ fontSize: "0.86rem", marginBottom: "0.9rem" }}>
-                Protect your account with time-based one-time passwords (TOTP) and 8 one-time backup codes.
+                Protect your account with a 6-digit code from your phone app and 8 one-time backup codes.
               </p>
               <button type="button" className="btn btn-primary btn-sm" onClick={handleStart2fa} disabled={totpBusy}>
-                Set Up Authenticator App
+                Set up phone app
               </button>
             </div>
           )}
@@ -283,7 +283,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
           {backupCodes.length > 0 && (
             <div style={{ marginTop: "1rem", padding: "0.85rem", borderRadius: 12, background: "rgba(16,185,129,0.08)" }}>
               <div style={{ fontWeight: 600, fontSize: "0.88rem", marginBottom: "0.4rem" }}>
-                Save these 8 one-time 2FA backup codes now:
+                Save these 8 one-time backup codes now:
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.35rem", fontFamily: "monospace", fontSize: "0.84rem" }}>
                 {backupCodes.map((c) => (
@@ -305,15 +305,15 @@ export default function SecurityCenter({ user, onUserUpdated }) {
           )}
         </div>
 
-        {/* Logged-in Devices */}
+        {/* Where you're signed in */}
         <div className="card">
           <div className="card-title">
-            <span>Logged-in Devices</span>
+            <span>Where you&apos;re signed in</span>
             <Laptop size={16} className="text-muted" />
           </div>
           <div style={{ display: "grid", gap: "0.65rem", marginBottom: "0.9rem" }}>
             {sessions.length === 0 ? (
-              <p className="text-muted" style={{ fontSize: "0.85rem" }}>No active sessions found.</p>
+              <p className="text-muted" style={{ fontSize: "0.85rem" }}>No active devices found.</p>
             ) : (
               sessions.map((s) => (
                 <div
@@ -331,18 +331,17 @@ export default function SecurityCenter({ user, onUserUpdated }) {
                   <div>
                     <div style={{ fontWeight: 600, fontSize: "0.86rem", display: "flex", alignItems: "center", gap: "0.4rem" }}>
                       {s.device_info}
-                      {s.is_current && <span className="badge badge-gain">Current</span>}
+                      {s.is_current && <span className="badge badge-gain">This device</span>}
                     </div>
                     <div className="text-muted" style={{ fontSize: "0.78rem" }}>
-                      IP: {s.ip_masked || "masked"} · Active:{" "}
-                      {s.last_active_at ? new Date(s.last_active_at).toLocaleString() : "—"}
+                      Last active: {s.last_active_at ? new Date(s.last_active_at).toLocaleString() : "—"}
                     </div>
                   </div>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
                     onClick={() => handleRevokeSession(s.id)}
-                    title="Log out this device"
+                    title="Sign out this device"
                   >
                     <LogOut size={14} />
                   </button>
@@ -352,20 +351,20 @@ export default function SecurityCenter({ user, onUserUpdated }) {
           </div>
           <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleRevokeAll(true)}>
-              Log out other devices
+              Sign out other devices
             </button>
             <button type="button" className="btn btn-danger btn-sm" onClick={() => handleRevokeAll(false)}>
-              Log out everywhere
+              Sign out everywhere
             </button>
           </div>
         </div>
       </div>
 
       <div className="grid-2">
-        {/* Security Activity */}
+        {/* Recent account activity */}
         <div className="card">
           <div className="card-title">
-            <span>Security Activity</span>
+            <span>Recent account activity</span>
             <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
               <button
                 type="button"
@@ -380,7 +379,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
           </div>
           <div style={{ maxHeight: 260, overflowY: "auto", display: "grid", gap: "0.5rem" }}>
             {activity.length === 0 ? (
-              <p className="text-muted" style={{ fontSize: "0.85rem" }}>No security events recorded yet.</p>
+              <p className="text-muted" style={{ fontSize: "0.85rem" }}>No recent activity yet.</p>
             ) : (
               activity.slice(0, 20).map((ev) => (
                 <div
@@ -398,7 +397,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
                   <div>
                     <div style={{ fontWeight: 600 }}>{ev.action.replace(/_/g, " ")}</div>
                     <div className="text-muted" style={{ fontSize: "0.76rem" }}>
-                      {ev.device_info || "Server"} {ev.details ? `· ${ev.details}` : ""}
+                      {ev.device_info || "App"} {ev.details ? `· ${ev.details}` : ""}
                     </div>
                   </div>
                   <div style={{ textAlign: "right", flexShrink: 0 }}>
@@ -433,7 +432,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
           )}
           <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", marginBottom: "0.9rem" }}>
             <a href={api.exportAllDataUrl()} className="btn btn-secondary btn-sm">
-              <Download size={14} /> Export All My Data (JSON)
+              <Download size={14} /> Download all my data
             </a>
             <button type="button" className="btn btn-danger btn-sm" onClick={() => setDelOpen((v) => !v)}>
               <Trash2 size={14} /> Delete My Account
@@ -442,7 +441,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
           {delOpen && (
             <form onSubmit={handleDeleteAccount} className="auth-form" style={{ marginTop: "0.5rem" }}>
               <p className="text-muted" style={{ fontSize: "0.82rem" }}>
-                Your account and all data will be scheduled for permanent deletion after a 7-day grace period.
+                Your account and all records will be permanently removed after a 7-day grace period.
               </p>
               <div className="form-group">
                 <label className="form-label">Confirm Password</label>
@@ -450,7 +449,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
               </div>
               {user?.totp_enabled && (
                 <div className="form-group">
-                  <label className="form-label">2FA Code</label>
+                  <label className="form-label">Extra Security Code</label>
                   <input
                     className="input"
                     value={delTotp}
