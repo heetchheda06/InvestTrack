@@ -1,5 +1,8 @@
+import json
 import logging
+import os
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
@@ -14,24 +17,37 @@ from ..security import (
     MAX_FAILED_ATTEMPTS,
     OTP_EXPIRY_MINUTES,
     PROFILE_UNLOCK_COOKIE_NAME,
+    REFRESH_COOKIE_NAME,
+    REFRESH_DAYS,
     SESSION_COOKIE_NAME,
     SESSION_MINUTES,
+    build_totp_uri_and_qr,
+    create_refresh_jwt,
     create_session_token,
     create_step_token,
+    decode_refresh_jwt,
     decode_session_token,
     decode_step_token,
     generate_otp,
     generate_recovery_codes,
+    generate_totp_secret,
     get_current_user,
     hash_secret,
+    hash_token,
     mask_email,
+    mask_ip,
     mask_username,
+    parse_device_info,
     send_otp_email,
+    send_security_alert_email,
+    validate_bot_filters,
     validate_pin,
     validate_strong_password,
     verify_csrf,
     verify_firebase_id_token,
     verify_secret,
+    verify_totp_code,
+    verify_turnstile_token,
 )
 from ..store import get_store
 
@@ -63,7 +79,7 @@ def _check_lockout(store, step: str, identifier: str) -> None:
     store.save_auth_attempt(step, identifier, 0, None, None)
 
 
-def _record_failure(store, step: str, identifier: str) -> None:
+def _record_failure(store, step: str, identifier: str, user=None, request: Optional[Request] = None) -> None:
     now = _utc_now_naive()
     attempt = store.get_auth_attempt(step, identifier)
     failed_count = (attempt.failed_count + 1) if attempt else 1
@@ -74,6 +90,21 @@ def _record_failure(store, step: str, identifier: str) -> None:
     )
     if locked_until:
         logger.warning("Auth lockout triggered: step=%s identifier=%s", step, identifier)
+        if user is not None:
+            dev = parse_device_info(request.headers.get("user-agent")) if request else None
+            store.add_audit_log(
+                user.id,
+                "account_lockout",
+                details=f"Lockout triggered on {step}",
+                device_info=dev,
+                result="locked",
+            )
+            send_security_alert_email(
+                user.email,
+                "Account Temporarily Locked",
+                f"Too many failed authentication attempts on {step}. Locked for {LOCKOUT_MINUTES} minutes.",
+                device_info=dev,
+            )
     else:
         logger.warning(
             "Auth failure: step=%s identifier=%s count=%d",
@@ -82,6 +113,9 @@ def _record_failure(store, step: str, identifier: str) -> None:
             failed_count,
         )
     store.save_auth_attempt(step, identifier, failed_count, locked_until, now)
+    # Progressive delay to slow automated brute-force attempts
+    if os.getenv("INVESTTRACK_DISABLE_AUTH_DELAY", "false").lower() != "true":
+        time.sleep(min(failed_count * 0.15, 0.75))
 
 
 def _clear_failures(store, step: str, identifier: str) -> None:
@@ -90,8 +124,58 @@ def _clear_failures(store, step: str, identifier: str) -> None:
         store.save_auth_attempt(step, identifier, 0, None, None)
 
 
-def _issue_session_cookies(response: Response, user_id: int) -> str:
-    session_jwt = create_session_token(user_id)
+def _issue_session_cookies(
+    response: Response,
+    user_id: int,
+    store=None,
+    request: Optional[Request] = None,
+    user=None,
+) -> str:
+    session_id = None
+    if store is not None:
+        session_id = secrets.token_urlsafe(24)
+        family_id = secrets.token_urlsafe(18)
+        raw_secret = secrets.token_urlsafe(32)
+        device_info = parse_device_info(request.headers.get("user-agent") if request else None)
+        ip_m = mask_ip(_client_key(request)) if request else "unknown"
+        existing_sessions = store.list_user_sessions(user_id)
+        is_new_device = not any(s.device_info == device_info for s in existing_sessions)
+        expires_at = _utc_now_naive() + timedelta(days=REFRESH_DAYS)
+        store.create_session(
+            session_id=session_id,
+            family_id=family_id,
+            user_id=user_id,
+            refresh_token_hash=hash_token(raw_secret),
+            device_info=device_info,
+            ip_masked=ip_m,
+            expires_at=expires_at,
+        )
+        refresh_jwt = create_refresh_jwt(user_id, session_id, family_id, raw_secret)
+        response.set_cookie(
+            key=REFRESH_COOKIE_NAME,
+            value=refresh_jwt,
+            httponly=True,
+            secure=COOKIE_SECURE,
+            samesite=COOKIE_SAMESITE,
+            max_age=REFRESH_DAYS * 86400,
+            path="/api/auth",
+        )
+        store.add_audit_log(
+            user_id,
+            "login_success",
+            details=f"Signed in ({ip_m})",
+            device_info=device_info,
+            result="success",
+        )
+        if is_new_device and user is not None:
+            send_security_alert_email(
+                user.email,
+                "New Device Login",
+                f"A new login to your InvestTrack account was detected from {ip_m}.",
+                device_info=device_info,
+            )
+
+    session_jwt = create_session_token(user_id, session_id=session_id)
     csrf_token = secrets.token_urlsafe(32)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
@@ -108,7 +192,7 @@ def _issue_session_cookies(response: Response, user_id: int) -> str:
         httponly=False,
         secure=COOKIE_SECURE,
         samesite=COOKIE_SAMESITE,
-        max_age=SESSION_MINUTES * 60,
+        max_age=REFRESH_DAYS * 86400,
         path="/",
     )
     return csrf_token
@@ -117,6 +201,9 @@ def _issue_session_cookies(response: Response, user_id: int) -> str:
 def _clear_session_cookies(response: Response) -> None:
     response.delete_cookie(
         SESSION_COOKIE_NAME, path="/", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE
+    )
+    response.delete_cookie(
+        REFRESH_COOKIE_NAME, path="/api/auth", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE
     )
     response.delete_cookie(
         CSRF_COOKIE_NAME, path="/", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE
@@ -154,6 +241,9 @@ class SetupRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=200)
     username: str = Field(..., min_length=3, max_length=80)
     password: str
+    turnstile_token: Optional[str] = None
+    website: Optional[str] = None
+    form_started_at: Optional[float] = None
 
     @field_validator("email")
     @classmethod
@@ -181,6 +271,9 @@ class SetupRequest(BaseModel):
 class Step1Request(BaseModel):
     identifier: str = Field(..., min_length=1, max_length=200)
     password: str = Field(..., min_length=1)
+    turnstile_token: Optional[str] = None
+    website: Optional[str] = None
+    form_started_at: Optional[float] = None
 
 
 class Step2SetPinRequest(BaseModel):
@@ -208,17 +301,22 @@ class Step3Request(BaseModel):
 class ForgotOtpRequest(BaseModel):
     identifier: str = Field(..., min_length=1, max_length=200)
     purpose: Literal["reset_password", "reset_pin", "forgot_identity"]
+    turnstile_token: Optional[str] = None
+    website: Optional[str] = None
+    form_started_at: Optional[float] = None
 
 
 class ForgotVerifyIdentityRequest(BaseModel):
     identifier: str = Field(..., min_length=1, max_length=200)
     code: str = Field(..., min_length=4, max_length=32)
+    turnstile_token: Optional[str] = None
 
 
 class ResetPasswordRequest(BaseModel):
     identifier: str = Field(..., min_length=1, max_length=200)
     code: str = Field(..., min_length=4, max_length=32)
     new_password: str
+    turnstile_token: Optional[str] = None
 
     @field_validator("new_password")
     @classmethod
@@ -232,6 +330,7 @@ class ResetPinRequest(BaseModel):
     verification_type: Literal["otp", "recovery", "password"]
     credential: str = Field(..., min_length=4, max_length=200)
     new_pin: str
+    turnstile_token: Optional[str] = None
 
     @field_validator("new_pin")
     @classmethod
@@ -243,6 +342,7 @@ class ResetPinRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., min_length=1)
     new_password: str
+    totp_code: Optional[str] = None
 
     @field_validator("new_password")
     @classmethod
@@ -254,6 +354,7 @@ class ChangePasswordRequest(BaseModel):
 class ChangePinRequest(BaseModel):
     current_pin: str = Field(..., min_length=4, max_length=6)
     new_pin: str
+    totp_code: Optional[str] = None
 
     @field_validator("new_pin")
     @classmethod
@@ -298,7 +399,55 @@ class GoogleResetRequest(BaseModel):
         return v
 
 
+class TotpEnableRequest(BaseModel):
+    code: str = Field(..., min_length=6, max_length=12)
+
+
+class TotpDisableRequest(BaseModel):
+    password: str = Field(..., min_length=1)
+    code: str = Field(..., min_length=4, max_length=32)
+
+
+class TotpStepVerifyRequest(BaseModel):
+    step_token: str
+    code: str = Field(..., min_length=4, max_length=32)
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(..., min_length=1)
+    totp_code: Optional[str] = None
+
+
+def _verify_user_2fa_code(store, user, code: Optional[str]) -> bool:
+    if not code:
+        return False
+    cleaned = code.strip()
+    if verify_totp_code(getattr(user, "totp_secret_enc", None), cleaned):
+        return True
+    # Also accept one-time 2FA backup codes
+    raw_json = getattr(user, "totp_backup_codes_json", None)
+    if raw_json:
+        try:
+            hashes = json.loads(raw_json)
+        except Exception:
+            hashes = []
+        norm = cleaned.upper()
+        for idx, h in enumerate(hashes):
+            if h and verify_secret(norm, h):
+                hashes.pop(idx)
+                store.update_user_fields(user.id, {"totp_backup_codes_json": json.dumps(hashes)})
+                store.add_audit_log(user.id, "2fa_backup_code_used", result="success")
+                send_security_alert_email(
+                    user.email,
+                    "2FA Backup Code Used",
+                    "One of your one-time 2FA backup codes was used to verify your identity.",
+                )
+                return True
+    return False
+
+
 def _user_profile(user) -> dict:
+    pending_del = getattr(user, "pending_deletion_at", None)
     return {
         "id": user.id,
         "name": user.name,
@@ -309,6 +458,8 @@ def _user_profile(user) -> dict:
         "has_google": bool(getattr(user, "firebase_uid", None)),
         "has_pin": bool(getattr(user, "pin_hash", None)),
         "has_app_password": bool(getattr(user, "password_hash", None)),
+        "totp_enabled": bool(getattr(user, "totp_enabled", False)),
+        "pending_deletion_at": pending_del.isoformat() if pending_del else None,
     }
 
 
@@ -327,6 +478,13 @@ def _derive_unique_username(store, email: str) -> str:
 # --- Routes ---
 
 
+@router.get("/config")
+def get_auth_config():
+    return {
+        "turnstile_site_key": os.getenv("TURNSTILE_SITE_KEY", "").strip(),
+    }
+
+
 @router.get("/me")
 def get_auth_status(request: Request, store=Depends(get_store)):
     if store.count_users() == 0:
@@ -335,6 +493,11 @@ def get_auth_status(request: Request, store=Depends(get_store)):
     token = request.cookies.get(SESSION_COOKIE_NAME)
     payload = decode_session_token(token) if token else None
     if payload and payload.get("sub"):
+        sid = payload.get("sid")
+        if sid:
+            sess = store.get_session(sid)
+            if not sess or sess.revoked:
+                return {"authenticated": False, "needs_setup": False, "user": None}
         user = store.get_user_by_id(int(payload["sub"]))
         if user:
             return {
@@ -347,7 +510,9 @@ def get_auth_status(request: Request, store=Depends(get_store)):
 
 
 @router.post("/setup", status_code=status.HTTP_201_CREATED)
-def setup_account(payload: SetupRequest, store=Depends(get_store)):
+def setup_account(payload: SetupRequest, request: Request, store=Depends(get_store)):
+    validate_bot_filters(payload.website, payload.form_started_at)
+    verify_turnstile_token(payload.turnstile_token, _client_key(request))
     if store.count_users() > 0:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -375,6 +540,8 @@ def setup_account(payload: SetupRequest, store=Depends(get_store)):
 
 @router.post("/step1")
 def login_step1(payload: Step1Request, request: Request, store=Depends(get_store)):
+    validate_bot_filters(payload.website, payload.form_started_at)
+    verify_turnstile_token(payload.turnstile_token, _client_key(request))
     if store.count_users() == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -382,18 +549,22 @@ def login_step1(payload: Step1Request, request: Request, store=Depends(get_store
         )
 
     key = _client_key(request)
+    acct_key = f"acct:{payload.identifier.strip().lower()}"
     _check_lockout(store, "step1", key)
+    _check_lockout(store, "step1", acct_key)
 
     user = store.find_user_by_identifier(payload.identifier)
     valid = verify_secret(payload.password, user.password_hash if user else None)
     if not user or not valid:
-        _record_failure(store, "step1", key)
+        _record_failure(store, "step1", key, user=user, request=request)
+        _record_failure(store, "step1", acct_key, user=user, request=request)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials.",
         )
 
     _clear_failures(store, "step1", key)
+    _clear_failures(store, "step1", acct_key)
     needs_pin_setup = user.pin_hash is None
     step_token = create_step_token(
         user.id, "step1_done", needs_pin_setup=needs_pin_setup
@@ -539,6 +710,7 @@ def login_step2_verify_pin(
 @router.post("/step3/set-password")
 def login_step3_set_password(
     payload: Step3SetPasswordRequest,
+    request: Request,
     response: Response,
     store=Depends(get_store),
 ):
@@ -554,7 +726,14 @@ def login_step3_set_password(
 
     store.update_user_fields(user.id, {"password_hash": hash_secret(payload.password)})
     user = store.get_user_by_id(user.id)
-    csrf_token = _issue_session_cookies(response, user.id)
+    if getattr(user, "totp_enabled", False):
+        return {
+            "authenticated": False,
+            "requires_2fa": True,
+            "step": "totp",
+            "step_token": create_step_token(user.id, "step3_done"),
+        }
+    csrf_token = _issue_session_cookies(response, user.id, store=store, request=request, user=user)
     return {
         "authenticated": True,
         "csrf_token": csrf_token,
@@ -580,14 +759,21 @@ def login_step3_verify_password(
             detail="App password not set up yet.",
         )
     if not verify_secret(payload.password, user.password_hash):
-        _record_failure(store, "step3", key)
+        _record_failure(store, "step3", key, user=user, request=request)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials.",
         )
 
     _clear_failures(store, "step3", key)
-    csrf_token = _issue_session_cookies(response, user.id)
+    if getattr(user, "totp_enabled", False):
+        return {
+            "authenticated": False,
+            "requires_2fa": True,
+            "step": "totp",
+            "step_token": create_step_token(user.id, "step3_done"),
+        }
+    csrf_token = _issue_session_cookies(response, user.id, store=store, request=request, user=user)
     return {
         "authenticated": True,
         "csrf_token": csrf_token,
@@ -595,13 +781,304 @@ def login_step3_verify_password(
     }
 
 
+@router.post("/2fa/verify")
+def login_step4_verify_totp(
+    payload: TotpStepVerifyRequest,
+    request: Request,
+    response: Response,
+    store=Depends(get_store),
+):
+    token_data = decode_step_token(payload.step_token, expected_step="step3_done")
+    key = _client_key(request)
+    _check_lockout(store, "step_totp", key)
+
+    user = store.get_user_by_id(int(token_data["sub"]))
+    if not user or not getattr(user, "totp_enabled", False):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="2FA is not enabled.")
+
+    if not _verify_user_2fa_code(store, user, payload.code):
+        _record_failure(store, "step_totp", key, user=user, request=request)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authenticator or backup code.",
+        )
+
+    _clear_failures(store, "step_totp", key)
+    csrf_token = _issue_session_cookies(response, user.id, store=store, request=request, user=user)
+    return {
+        "authenticated": True,
+        "csrf_token": csrf_token,
+        "user": _user_profile(user),
+    }
+
+
+@router.post("/2fa/setup")
+def setup_2fa(
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    verify_csrf(request)
+    secret = generate_totp_secret()
+    store.update_user_fields(user.id, {"totp_pending_secret_enc": secret})
+    uri, qr_data_url = build_totp_uri_and_qr(secret, user.email)
+    return {
+        "secret": secret,
+        "otpauth_uri": uri,
+        "qr_code_data_url": qr_data_url,
+    }
+
+
+@router.post("/2fa/enable")
+def enable_2fa(
+    payload: TotpEnableRequest,
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    verify_csrf(request)
+    pending = getattr(user, "totp_pending_secret_enc", None)
+    if not pending:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Start 2FA setup first.",
+        )
+    if not verify_totp_code(pending, payload.code):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid 6-digit authenticator code.",
+        )
+    backup_codes = generate_recovery_codes(8)
+    backup_hashes = [hash_secret(c) for c in backup_codes]
+    store.update_user_fields(
+        user.id,
+        {
+            "totp_enabled": True,
+            "totp_secret_enc": pending,
+            "totp_pending_secret_enc": None,
+            "totp_backup_codes_json": json.dumps(backup_hashes),
+        },
+    )
+    current_sid = getattr(request.state, "session_id", None)
+    store.revoke_all_user_sessions(user.id, except_session_id=current_sid)
+    dev = parse_device_info(request.headers.get("user-agent"))
+    store.add_audit_log(user.id, "2fa_enabled", device_info=dev, result="success")
+    send_security_alert_email(
+        user.email,
+        "Two-Factor Authentication Enabled",
+        "TOTP two-factor authentication was enabled on your InvestTrack account.",
+        device_info=dev,
+    )
+    updated = store.get_user_by_id(user.id)
+    return {
+        "message": "Two-factor authentication enabled.",
+        "backup_codes": backup_codes,
+        "user": _user_profile(updated),
+    }
+
+
+@router.post("/2fa/disable")
+def disable_2fa(
+    payload: TotpDisableRequest,
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    verify_csrf(request)
+    if not getattr(user, "totp_enabled", False):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="2FA is not enabled.")
+    if not user.password_hash or not verify_secret(payload.password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid password.")
+    if not _verify_user_2fa_code(store, user, payload.code):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid 2FA code.")
+    store.update_user_fields(
+        user.id,
+        {
+            "totp_enabled": False,
+            "totp_secret_enc": None,
+            "totp_pending_secret_enc": None,
+            "totp_backup_codes_json": None,
+        },
+    )
+    current_sid = getattr(request.state, "session_id", None)
+    store.revoke_all_user_sessions(user.id, except_session_id=current_sid)
+    dev = parse_device_info(request.headers.get("user-agent"))
+    store.add_audit_log(user.id, "2fa_disabled", device_info=dev, result="success")
+    send_security_alert_email(
+        user.email,
+        "Two-Factor Authentication Disabled",
+        "TOTP two-factor authentication was disabled on your InvestTrack account.",
+        device_info=dev,
+    )
+    updated = store.get_user_by_id(user.id)
+    return {"message": "Two-factor authentication disabled.", "user": _user_profile(updated)}
+
+
+@router.post("/refresh")
+def refresh_session(
+    request: Request,
+    response: Response,
+    store=Depends(get_store),
+):
+    raw_cookie = request.cookies.get(REFRESH_COOKIE_NAME)
+    if not raw_cookie:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token missing.")
+    payload = decode_refresh_jwt(raw_cookie)
+    if not payload:
+        _clear_session_cookies(response)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token.")
+    sid = payload["sid"]
+    fid = payload["fid"]
+    jti = payload.get("jti", "")
+    user_id = int(payload["sub"])
+
+    sess = store.get_session(sid)
+    if not sess or sess.expires_at < _utc_now_naive():
+        _clear_session_cookies(response)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired.")
+
+    # Reuse detection: if session was already revoked or token hash mismatches, revoke whole family
+    if sess.revoked or not secrets.compare_digest(hash_token(jti), sess.refresh_token_hash):
+        store.revoke_session_family(fid)
+        dev = parse_device_info(request.headers.get("user-agent"))
+        store.add_audit_log(
+            user_id,
+            "refresh_token_reuse_detected",
+            target_id=fid,
+            details="Revoked entire session family due to token reuse",
+            device_info=dev,
+            result="blocked",
+        )
+        user = store.get_user_by_id(user_id)
+        if user:
+            send_security_alert_email(
+                user.email,
+                "Suspicious Session Activity Detected",
+                "A previously used refresh token was replayed. All sessions in that family were revoked.",
+                device_info=dev,
+            )
+        _clear_session_cookies(response)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session invalidated for security. Please sign in again.",
+        )
+
+    new_secret = secrets.token_urlsafe(32)
+    new_exp = _utc_now_naive() + timedelta(days=REFRESH_DAYS)
+    store.rotate_session_refresh_token(sid, hash_token(new_secret), new_exp)
+
+    new_access = create_session_token(user_id, session_id=sid)
+    new_refresh = create_refresh_jwt(user_id, sid, fid, new_secret)
+    csrf_token = request.cookies.get(CSRF_COOKIE_NAME) or secrets.token_urlsafe(32)
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=new_access,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
+        max_age=SESSION_MINUTES * 60,
+        path="/",
+    )
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=new_refresh,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
+        max_age=REFRESH_DAYS * 86400,
+        path="/api/auth",
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=csrf_token,
+        httponly=False,
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
+        max_age=REFRESH_DAYS * 86400,
+        path="/",
+    )
+    return {"refreshed": True, "csrf_token": csrf_token}
+
+
+@router.get("/sessions")
+def list_sessions(
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    current_sid = getattr(request.state, "session_id", None)
+    sessions = store.list_user_sessions(user.id)
+    return [
+        {
+            "id": s.id,
+            "device_info": s.device_info,
+            "ip_masked": s.ip_masked,
+            "created_at": s.created_at.isoformat() if s.created_at else None,
+            "last_active_at": s.last_active_at.isoformat() if s.last_active_at else None,
+            "is_current": s.id == current_sid,
+        }
+        for s in sessions
+    ]
+
+
+@router.delete("/sessions/{session_id}")
+def revoke_single_session(
+    session_id: str,
+    request: Request,
+    response: Response,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    verify_csrf(request)
+    if not store.revoke_session(session_id, user_id=user.id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
+    current_sid = getattr(request.state, "session_id", None)
+    store.add_audit_log(
+        user.id,
+        "session_revoked",
+        target_id=session_id,
+        device_info=parse_device_info(request.headers.get("user-agent")),
+        result="success",
+    )
+    if session_id == current_sid:
+        _clear_session_cookies(response)
+    return {"revoked": True}
+
+
+@router.post("/sessions/revoke-all")
+def revoke_all_sessions(
+    request: Request,
+    response: Response,
+    keep_current: bool = False,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    verify_csrf(request)
+    current_sid = getattr(request.state, "session_id", None) if keep_current else None
+    count = store.revoke_all_user_sessions(user.id, except_session_id=current_sid)
+    store.add_audit_log(
+        user.id,
+        "sessions_revoked_all",
+        details=f"Revoked {count} session(s)",
+        device_info=parse_device_info(request.headers.get("user-agent")),
+        result="success",
+    )
+    if not keep_current:
+        _clear_session_cookies(response)
+    return {"revoked_count": count}
+
+
 @router.post("/lock")
 def lock_app(
     request: Request,
     response: Response,
     user=Depends(get_current_user),
+    store=Depends(get_store),
 ):
     verify_csrf(request)
+    sid = getattr(request.state, "session_id", None)
+    if sid:
+        store.revoke_session(sid, user_id=user.id)
     _clear_session_cookies(response)
     step_token = create_step_token(
         user.id, "step1_done", needs_pin_setup=(user.pin_hash is None)
@@ -616,15 +1093,27 @@ def lock_app(
 def logout(
     request: Request,
     response: Response,
-    _user=Depends(get_current_user),
+    user=Depends(get_current_user),
+    store=Depends(get_store),
 ):
     verify_csrf(request)
+    sid = getattr(request.state, "session_id", None)
+    if sid:
+        store.revoke_session(sid, user_id=user.id)
     _clear_session_cookies(response)
     return {"status": "logged_out"}
 
 
 @router.post("/forgot/request-otp")
-def request_otp(payload: ForgotOtpRequest, store=Depends(get_store)):
+def request_otp(payload: ForgotOtpRequest, request: Request, store=Depends(get_store)):
+    validate_bot_filters(payload.website, payload.form_started_at)
+    verify_turnstile_token(payload.turnstile_token, _client_key(request))
+    ip_key = f"otp_req:{_client_key(request)}"
+    if not store.check_and_record_rate_limit(ip_key, max_calls=10, window_seconds=300):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many verification code requests. Please wait a few minutes.",
+        )
     user = store.find_user_by_identifier(payload.identifier)
     if user:
         otp = generate_otp()
@@ -646,6 +1135,7 @@ def forgot_verify_identity(
     request: Request,
     store=Depends(get_store),
 ):
+    verify_turnstile_token(payload.turnstile_token, _client_key(request))
     key = _client_key(request)
     _check_lockout(store, "otp", key)
 
@@ -653,7 +1143,7 @@ def forgot_verify_identity(
     if not user or not _verify_and_consume_otp_or_recovery(
         store, user, payload.code, purpose="forgot_identity"
     ):
-        _record_failure(store, "otp", key)
+        _record_failure(store, "otp", key, user=user, request=request)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired verification code.",
@@ -670,6 +1160,7 @@ def forgot_verify_identity(
 def reset_password(
     payload: ResetPasswordRequest, request: Request, store=Depends(get_store)
 ):
+    verify_turnstile_token(payload.turnstile_token, _client_key(request))
     key = _client_key(request)
     _check_lockout(store, "otp", key)
 
@@ -677,7 +1168,7 @@ def reset_password(
     if not user or not _verify_and_consume_otp_or_recovery(
         store, user, payload.code, purpose="reset_password"
     ):
-        _record_failure(store, "otp", key)
+        _record_failure(store, "otp", key, user=user, request=request)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired verification code.",
@@ -685,6 +1176,15 @@ def reset_password(
 
     _clear_failures(store, "otp", key)
     store.update_user_fields(user.id, {"password_hash": hash_secret(payload.new_password)})
+    store.revoke_all_user_sessions(user.id)
+    dev = parse_device_info(request.headers.get("user-agent"))
+    store.add_audit_log(user.id, "password_reset", device_info=dev, result="success")
+    send_security_alert_email(
+        user.email,
+        "Password Reset",
+        "Your InvestTrack password was reset and all active sessions were signed out.",
+        device_info=dev,
+    )
     return {"message": "Password reset successfully. Please sign in."}
 
 
@@ -692,6 +1192,7 @@ def reset_password(
 def reset_pin(
     payload: ResetPinRequest, request: Request, store=Depends(get_store)
 ):
+    verify_turnstile_token(payload.turnstile_token, _client_key(request))
     key = _client_key(request)
     _check_lockout(store, "otp", key)
 
@@ -706,7 +1207,7 @@ def reset_pin(
             )
 
     if not user or not verified:
-        _record_failure(store, "otp", key)
+        _record_failure(store, "otp", key, user=user, request=request)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Verification failed.",
@@ -714,6 +1215,15 @@ def reset_pin(
 
     _clear_failures(store, "otp", key)
     store.update_user_fields(user.id, {"pin_hash": hash_secret(payload.new_pin)})
+    store.revoke_all_user_sessions(user.id)
+    dev = parse_device_info(request.headers.get("user-agent"))
+    store.add_audit_log(user.id, "pin_reset", device_info=dev, result="success")
+    send_security_alert_email(
+        user.email,
+        "Security PIN Reset",
+        "Your InvestTrack security PIN was reset and all active sessions were signed out.",
+        device_info=dev,
+    )
     return {"message": "PIN reset successfully."}
 
 
@@ -730,7 +1240,22 @@ def change_password(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Current password is incorrect.",
         )
+    if getattr(user, "totp_enabled", False) and not _verify_user_2fa_code(store, user, payload.totp_code):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Valid 2FA code is required to change password.",
+        )
     store.update_user_fields(user.id, {"password_hash": hash_secret(payload.new_password)})
+    current_sid = getattr(request.state, "session_id", None)
+    store.revoke_all_user_sessions(user.id, except_session_id=current_sid)
+    dev = parse_device_info(request.headers.get("user-agent"))
+    store.add_audit_log(user.id, "password_changed", device_info=dev, result="success")
+    send_security_alert_email(
+        user.email,
+        "Password Changed",
+        "Your InvestTrack account password was changed.",
+        device_info=dev,
+    )
     return {"message": "Password updated."}
 
 
@@ -747,8 +1272,129 @@ def change_pin(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Current PIN is incorrect.",
         )
+    if getattr(user, "totp_enabled", False) and not _verify_user_2fa_code(store, user, payload.totp_code):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Valid 2FA code is required to change PIN.",
+        )
     store.update_user_fields(user.id, {"pin_hash": hash_secret(payload.new_pin)})
+    current_sid = getattr(request.state, "session_id", None)
+    store.revoke_all_user_sessions(user.id, except_session_id=current_sid)
+    dev = parse_device_info(request.headers.get("user-agent"))
+    store.add_audit_log(user.id, "pin_changed", device_info=dev, result="success")
+    send_security_alert_email(
+        user.email,
+        "Security PIN Changed",
+        "Your InvestTrack security PIN was changed.",
+        device_info=dev,
+    )
     return {"message": "PIN updated."}
+
+
+@router.get("/security-activity")
+def get_security_activity(
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    logs = store.list_audit_logs(user.id, limit=100)
+    return [
+        {
+            "id": l.id,
+            "action": l.action,
+            "target_id": l.target_id,
+            "details": l.details,
+            "device_info": getattr(l, "device_info", None),
+            "result": getattr(l, "result", "success"),
+            "created_at": l.created_at.isoformat() if l.created_at else None,
+        }
+        for l in logs
+    ]
+
+
+@router.post("/account/delete")
+def schedule_account_deletion(
+    payload: DeleteAccountRequest,
+    request: Request,
+    response: Response,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    verify_csrf(request)
+    if not user.password_hash or not verify_secret(payload.password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid password.")
+    if getattr(user, "totp_enabled", False) and not _verify_user_2fa_code(store, user, payload.totp_code):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Valid 2FA code is required.")
+    deletion_date = _utc_now_naive() + timedelta(days=7)
+    store.update_user_fields(user.id, {"pending_deletion_at": deletion_date})
+    dev = parse_device_info(request.headers.get("user-agent"))
+    store.add_audit_log(
+        user.id,
+        "account_deletion_scheduled",
+        details=f"Scheduled for {deletion_date.date().isoformat()}",
+        device_info=dev,
+        result="success",
+    )
+    send_security_alert_email(
+        user.email,
+        "Account Deletion Scheduled (7-Day Grace Period)",
+        f"Your account and all associated data are scheduled for permanent deletion on {deletion_date.strftime('%Y-%m-%d')}. Sign in before then to cancel.",
+        device_info=dev,
+    )
+    store.revoke_all_user_sessions(user.id)
+    _clear_session_cookies(response)
+    return {
+        "status": "scheduled",
+        "pending_deletion_at": deletion_date.isoformat(),
+        "message": "Account scheduled for deletion in 7 days. Sign in to cancel.",
+    }
+
+
+@router.post("/account/cancel-delete")
+def cancel_account_deletion(
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    verify_csrf(request)
+    store.update_user_fields(user.id, {"pending_deletion_at": None})
+    dev = parse_device_info(request.headers.get("user-agent"))
+    store.add_audit_log(user.id, "account_deletion_cancelled", device_info=dev, result="success")
+    return {"status": "active", "user": _user_profile(store.get_user_by_id(user.id))}
+
+
+@router.post("/test-email")
+def send_test_email(
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    verify_csrf(request)
+    if not os.getenv("SMTP_HOST", "").strip():
+        return {
+            "sent": False,
+            "message": "SMTP is not configured on the server; alerts are shown in-app only.",
+        }
+    dev = parse_device_info(request.headers.get("user-agent"))
+    try:
+        ok = send_security_alert_email(
+            user.email,
+            "Test Security Alert",
+            "This is a test security alert from InvestTrack to verify your Brevo SMTP configuration.",
+            device_info=dev,
+            user_id=user.id,
+            async_send=False,
+            raise_on_error=True,
+        )
+        if not ok:
+            return {"sent": False, "message": "Email rate limit reached. Try again later."}
+        store.add_audit_log(user.id, "test_email_sent", device_info=dev, result="success")
+        return {"sent": True, "message": f"Test email sent to {mask_email(user.email)}."}
+    except Exception:
+        store.add_audit_log(user.id, "email_delivery_failed", details="Test email failed", device_info=dev, result="failed")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not send test email. Check your SMTP settings on the server.",
+        )
 
 
 @router.post("/reset/google")

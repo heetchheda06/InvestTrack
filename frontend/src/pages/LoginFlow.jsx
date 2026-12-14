@@ -13,6 +13,7 @@ import {
 import { api } from "../api/client";
 import { PasswordInput, PinKeypad } from "../components/AuthWidgets";
 import GoogleButton from "../components/GoogleButton";
+import TurnstileWidget from "../components/TurnstileWidget";
 import { useScene } from "../context/SceneContext";
 import {
   consumeGoogleRedirectResult,
@@ -70,6 +71,13 @@ export default function LoginFlow({
 
   // Step 3 fields
   const [confirmPassword, setConfirmPassword] = useState("");
+
+  // Optional 2FA (TOTP) & bot-filter fields
+  const [totpCode, setTotpCode] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const [honeypot, setHoneypot] = useState("");
+  const [formStartedAt] = useState(() => Date.now());
 
   // Forgot / Reset fields
   const [forgotIdentifier, setForgotIdentifier] = useState("");
@@ -175,7 +183,15 @@ export default function LoginFlow({
     setError("");
     setLoading(true);
     try {
-      const res = await api.setupAccount({ name, email, username, password });
+      const res = await api.setupAccount({
+        name,
+        email,
+        username,
+        password,
+        turnstile_token: turnstileToken || undefined,
+        website: honeypot,
+        form_started_at: formStartedAt,
+      });
       setStepToken(res.step_token);
       setRecoveryCodes(res.recovery_codes);
       setNeedsPinSetup(true);
@@ -184,6 +200,8 @@ export default function LoginFlow({
       setPassword("");
       setView("recovery_codes");
     } catch (err) {
+      setTurnstileToken("");
+      setTurnstileResetKey((k) => k + 1);
       handleApiError(err);
     } finally {
       setLoading(false);
@@ -195,7 +213,13 @@ export default function LoginFlow({
     setError("");
     setLoading(true);
     try {
-      const res = await api.step1Login({ identifier, password });
+      const res = await api.step1Login({
+        identifier,
+        password,
+        turnstile_token: turnstileToken || undefined,
+        website: honeypot,
+        form_started_at: formStartedAt,
+      });
       setStepToken(res.step_token);
       setNeedsPinSetup(res.status === "pin_setup_required");
       setNeedsPasswordSetup(Boolean(res.needs_password_setup));
@@ -204,6 +228,8 @@ export default function LoginFlow({
       setConfirmPin("");
       setView(2);
     } catch (err) {
+      setTurnstileToken("");
+      setTurnstileResetKey((k) => k + 1);
       handleApiError(err);
     } finally {
       setLoading(false);
@@ -254,6 +280,28 @@ export default function LoginFlow({
             password: confirmPassword,
           });
       setConfirmPassword("");
+      if (res?.requires_2fa) {
+        setStepToken(res.step_token);
+        setTotpCode("");
+        setView("totp");
+        return;
+      }
+      celebrate("coin");
+      onAuthenticated(res.user);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleTotpSubmit = async (e) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const res = await api.verify2faStep({ step_token: stepToken, code: totpCode });
+      setTotpCode("");
       celebrate("coin");
       onAuthenticated(res.user);
     } catch (err) {
@@ -272,7 +320,13 @@ export default function LoginFlow({
     }
     setLoading(true);
     try {
-      const res = await api.requestOtp({ identifier: forgotIdentifier, purpose });
+      const res = await api.requestOtp({
+        identifier: forgotIdentifier,
+        purpose,
+        turnstile_token: turnstileToken || undefined,
+        website: honeypot,
+        form_started_at: formStartedAt,
+      });
       setOtpSent(true);
       setInfoMsg(res.message);
     } catch (err) {
@@ -291,6 +345,7 @@ export default function LoginFlow({
         identifier: forgotIdentifier,
         code: resetCode,
         new_password: newPassword,
+        turnstile_token: turnstileToken || undefined,
       });
       setNewPassword("");
       setResetCode("");
@@ -313,6 +368,7 @@ export default function LoginFlow({
         verification_type: pinVerifyType,
         credential: resetCode,
         new_pin: newPin,
+        turnstile_token: turnstileToken || undefined,
       });
       setNewPin("");
       setResetCode("");
@@ -333,6 +389,7 @@ export default function LoginFlow({
       const res = await api.forgotVerifyIdentity({
         identifier: forgotIdentifier,
         code: resetCode,
+        turnstile_token: turnstileToken || undefined,
       });
       setIdentityHint(res);
     } catch (err) {
@@ -565,6 +622,17 @@ export default function LoginFlow({
                 showStrength
               />
             </div>
+            <input
+              type="text"
+              name="website"
+              value={honeypot}
+              onChange={(e) => setHoneypot(e.target.value)}
+              tabIndex={-1}
+              autoComplete="off"
+              aria-hidden="true"
+              style={{ position: "absolute", left: "-9999px", width: 1, height: 1, opacity: 0 }}
+            />
+            <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileResetKey} />
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading ? "Creating account..." : "Create Account & Continue"}
             </button>
@@ -575,6 +643,16 @@ export default function LoginFlow({
           <form onSubmit={handleStep1Login} className="auth-form">
             <h2 className="auth-title">Sign in</h2>
             <p className="auth-sub">Enter your email or username and password.</p>
+            <input
+              type="text"
+              name="website"
+              value={honeypot}
+              onChange={(e) => setHoneypot(e.target.value)}
+              tabIndex={-1}
+              autoComplete="off"
+              aria-hidden="true"
+              style={{ position: "absolute", left: "-9999px", width: 1, height: 1, opacity: 0 }}
+            />
             <div className="form-group">
               <label className="form-label" htmlFor="login-id">Email or Username</label>
               <input
@@ -595,6 +673,7 @@ export default function LoginFlow({
                 onChange={setPassword}
               />
             </div>
+            <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileResetKey} />
             <button
               type="submit"
               className="btn btn-primary"
@@ -788,6 +867,47 @@ export default function LoginFlow({
           </form>
         )}
 
+        {/* STEP 4 (optional): TOTP Two-Factor Authentication */}
+        {view === "totp" && (
+          <form onSubmit={handleTotpSubmit} className="auth-form">
+            <h2 className="auth-title" style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
+              <ShieldCheck size={18} /> Two-Factor Authentication
+            </h2>
+            <p className="auth-sub">
+              Enter the 6-digit code from your authenticator app, or an 8-character backup code.
+            </p>
+            <div className="form-group">
+              <label className="form-label" htmlFor="totp-code">Authenticator or Backup Code</label>
+              <input
+                id="totp-code"
+                className="input"
+                required
+                autoFocus
+                autoComplete="one-time-code"
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value)}
+                placeholder="123456 or XXXX-XXXX"
+              />
+            </div>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={loading || lockoutSeconds > 0}
+            >
+              {loading ? "Verifying..." : "Verify & Unlock"}
+            </button>
+            <div className="auth-links">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={resetToSignIn}
+              >
+                <ArrowLeft size={14} /> Back to sign in
+              </button>
+            </div>
+          </form>
+        )}
+
         {/* FORGOT PASSWORD */}
         {view === "forgot_password" && (
           <form onSubmit={handleResetPassword} className="auth-form">
@@ -834,6 +954,7 @@ export default function LoginFlow({
                 showStrength
               />
             </div>
+            <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileResetKey} />
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading ? "Resetting..." : "Reset Password"}
             </button>
@@ -907,6 +1028,7 @@ export default function LoginFlow({
               <label className="form-label">New 4–6 Digit PIN</label>
               <PinKeypad value={newPin} onChange={setNewPin} label="New PIN" />
             </div>
+            <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileResetKey} />
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading ? "Resetting PIN..." : "Reset PIN"}
             </button>
@@ -963,6 +1085,7 @@ export default function LoginFlow({
                 <strong>{identityHint.username_hint}</strong>
               </div>
             )}
+            <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileResetKey} />
             <button type="submit" className="btn btn-primary" disabled={loading}>
               Verify &amp; Show Hint
             </button>

@@ -260,3 +260,30 @@ If migrating from a local `investtrack.db` file:
 cd backend
 MONGODB_URI="mongodb+srv://..." python scripts/migrate_sqlite_to_mongo.py
 ```
+
+
+---
+
+## Cloudflare Turnstile & Brevo SMTP Setup
+
+### Cloudflare Turnstile (Free Bot Protection)
+1. In the **Cloudflare Dashboard → Turnstile**, create a widget in **Managed** mode (pre-clearance **Off**).
+2. Add allowed hostnames: `investtrack-3a015.web.app` and `localhost`.
+3. Set `VITE_TURNSTILE_SITE_KEY` in `frontend/.env` (public site key) and `TURNSTILE_SECRET_KEY` in **Render Environment** (or `backend/.env` locally — never commit `.env`).
+4. For local development and automated tests without hitting live Turnstile, Cloudflare's dummy test keys (`1x00000000000000000000AA` / `1x0000000000000000000000000000000AA`) work with the same env variables.
+
+### Brevo SMTP Email Alerts (Free Tier)
+1. In **Brevo → SMTP & API → SMTP**, generate an SMTP key and verify your sender email address (`SMTP_FROM`).
+2. Configure in **Render Environment** (or `backend/.env`):
+   - `SMTP_HOST=smtp-relay.brevo.com`
+   - `SMTP_PORT=587`
+   - `SMTP_USER=<your-brevo-smtp-login>`
+   - `SMTP_PASSWORD=<your-brevo-smtp-key>`
+   - `SMTP_FROM=<verified-sender-email>`
+3. **Troubleshooting:** Leave Brevo's **"Block unauthorized IP addresses"** setting **OFF**, because Render's free plan does not provide fixed outbound IP addresses.
+4. Use **Settings → Security Activity → Send test email** to verify delivery.
+
+### Rotating Secrets
+- **Turnstile secret:** Rotate in Cloudflare Turnstile widget settings, then update `TURNSTILE_SECRET_KEY` in Render Environment (and local `backend/.env`).
+- **Brevo SMTP key:** Generate a new SMTP key in Brevo, update `SMTP_PASSWORD` in Render Environment, then revoke the old key in Brevo.
+- **App JWT & Encryption keys:** Run `python scripts/rotate_keys.py --generate` and follow [SECURITY.md](SECURITY.md) to re-encrypt fields and update Render Environment.

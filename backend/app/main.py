@@ -1,9 +1,11 @@
+import json
 import logging
 import os
 import signal
 import time
 import uuid
 from contextlib import asynccontextmanager
+from typing import Optional
 
 from dotenv import load_dotenv
 
@@ -11,9 +13,13 @@ load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import event, text
+
+from .crypto import validate_no_nosql_operators
 
 from .database import Base, SessionLocal, engine
 from .routers import (
@@ -128,6 +134,25 @@ def _ensure_sqlite_columns():
                 conn.execute(text("ALTER TABLE users ADD COLUMN firebase_uid VARCHAR(128)"))
             if "avatar_url" not in user_cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN avatar_url VARCHAR(500)"))
+            if "totp_enabled" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN totp_enabled BOOLEAN NOT NULL DEFAULT 0"))
+            if "totp_secret_enc" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN totp_secret_enc TEXT"))
+            if "totp_pending_secret_enc" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN totp_pending_secret_enc TEXT"))
+            if "totp_backup_codes_json" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN totp_backup_codes_json TEXT"))
+            if "pending_deletion_at" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN pending_deletion_at DATETIME"))
+
+        audit_cols = {
+            row[1] for row in conn.execute(text("PRAGMA table_info(audit_logs)")).fetchall()
+        }
+        if audit_cols:
+            if "device_info" not in audit_cols:
+                conn.execute(text("ALTER TABLE audit_logs ADD COLUMN device_info VARCHAR(200)"))
+            if "result" not in audit_cols:
+                conn.execute(text("ALTER TABLE audit_logs ADD COLUMN result VARCHAR(30) NOT NULL DEFAULT 'success'"))
 
 
 @asynccontextmanager
@@ -169,18 +194,49 @@ async def lifespan(_app: FastAPI):
         mst.migrate_family_profiles()
 
     logger.info("InvestTrack startup complete (RSS ~%.2f MB)", _get_memory_mb())
+    _recommended_env = (
+        ("TURNSTILE_SECRET_KEY", os.getenv("TURNSTILE_SECRET_KEY")),
+        ("SMTP_HOST", os.getenv("SMTP_HOST")),
+        ("SMTP_PORT", os.getenv("SMTP_PORT")),
+        ("SMTP_USER", os.getenv("SMTP_USER")),
+        ("SMTP_PASSWORD", os.getenv("SMTP_PASSWORD")),
+        ("SMTP_FROM", os.getenv("SMTP_FROM")),
+        ("ALLOWED_ORIGINS", os.getenv("INVESTTRACK_ALLOWED_ORIGINS") or os.getenv("ALLOWED_ORIGINS")),
+        ("INVESTTRACK_SECRET_KEY", os.getenv("INVESTTRACK_SECRET_KEY") or os.getenv("SECRET_KEY")),
+        ("ENCRYPTION_KEY", os.getenv("ENCRYPTION_KEY")),
+    )
+    missing_env = [name for name, val in _recommended_env if not (val and val.strip())]
+    if missing_env:
+        logger.warning("Missing environment variables (no values logged): %s", ", ".join(missing_env))
     try:
         yield
     finally:
         close_mongo()
 
 
+_is_prod = (
+    os.getenv("INVESTTRACK_ENV", "").lower() == "production"
+    or os.getenv("REQUIRE_MONGODB", "false").lower() == "true"
+)
+_enable_docs = os.getenv("INVESTTRACK_ENABLE_DOCS", "false").lower() == "true"
+
 app = FastAPI(
     title="InvestTrack API",
     description="Personal Indian investment portfolio tracker API",
     version="1.0.0",
     lifespan=lifespan,
+    docs_url="/docs" if (not _is_prod or _enable_docs) else None,
+    redoc_url="/redoc" if (not _is_prod or _enable_docs) else None,
+    openapi_url="/openapi.json" if (not _is_prod or _enable_docs) else None,
 )
+
+if os.getenv("INVESTTRACK_FORCE_HTTPS", "false").lower() == "true":
+    app.add_middleware(HTTPSRedirectMiddleware)
+
+_allowed_hosts_env = os.getenv("INVESTTRACK_ALLOWED_HOSTS", "").strip()
+if _allowed_hosts_env:
+    _hosts = [h.strip() for h in _allowed_hosts_env.split(",") if h.strip()]
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=_hosts)
 
 default_origins = [
     "http://localhost:5173",
@@ -190,45 +246,87 @@ default_origins = [
     "https://investtrack-3a015.web.app",
     "https://investtrack-3a015.firebaseapp.com",
 ]
-env_origins = os.getenv("INVESTTRACK_ALLOWED_ORIGINS")
+env_origins = os.getenv("INVESTTRACK_ALLOWED_ORIGINS") or os.getenv("ALLOWED_ORIGINS")
 allowed_origins = (
     [o.strip() for o in env_origins.split(",") if o.strip()]
     if env_origins
     else default_origins
 )
 
-def _internal_error_response(request: Request, exc: Exception) -> JSONResponse:
-    request_id = uuid.uuid4().hex[:12]
+def _internal_error_response(request: Request, exc: Exception, request_id: Optional[str] = None) -> JSONResponse:
+    req_id = request_id or uuid.uuid4().hex[:12]
     logger.exception(
         "Unhandled error [request_id=%s] %s %s: %s",
-        request_id,
+        req_id,
         request.method,
         request.url.path,
         exc,
     )
     return JSONResponse(
         status_code=500,
-        content={"detail": "Internal server error", "request_id": request_id},
+        content={"detail": "Internal server error", "request_id": req_id},
     )
 
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    request_id = uuid.uuid4().hex[:12]
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit():
+        max_len = 25 * 1024 * 1024 if "/smart-import/" in request.url.path or "/restore" in request.url.path else 2 * 1024 * 1024
+        if int(content_length) > max_len:
+            return JSONResponse(
+                status_code=413,
+                content={"detail": "Request payload too large.", "request_id": request_id},
+                headers={"X-Request-Id": request_id},
+            )
+
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and "application/json" in (request.headers.get("content-type") or "").lower():
+        raw_body = await request.body()
+        if len(raw_body) > 2 * 1024 * 1024:
+            return JSONResponse(
+                status_code=413,
+                content={"detail": "JSON payload too large.", "request_id": request_id},
+                headers={"X-Request-Id": request_id},
+            )
+        if raw_body:
+            try:
+                parsed = json.loads(raw_body)
+                validate_no_nosql_operators(parsed)
+            except ValueError as exc:
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": str(exc), "request_id": request_id},
+                    headers={"X-Request-Id": request_id},
+                )
+            except Exception:
+                pass
+
     try:
         response = await call_next(request)
     except Exception as exc:
-        response = _internal_error_response(request, exc)
+        response = _internal_error_response(request, exc, request_id=request_id)
+
+    response.headers["X-Request-Id"] = request_id
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
+    if _is_prod or os.getenv("INVESTTRACK_COOKIE_SECURE", "false").lower() == "true":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        "script-src 'self'; "
+        "script-src 'self' https://challenges.cloudflare.com https://apis.google.com; "
+        "frame-src https://challenges.cloudflare.com https://*.firebaseapp.com; "
         "worker-src 'self' blob:; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' data: https://fonts.gstatic.com; "
         "img-src 'self' data: https:; "
-        "connect-src 'self' https://*.googleapis.com https://*.firebaseapp.com https://*.firebaseio.com"
+        "connect-src 'self' https://*.googleapis.com https://*.firebaseapp.com https://*.firebaseio.com https://challenges.cloudflare.com; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "frame-ancestors 'none'"
     )
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
@@ -242,7 +340,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-CSRF-Token", "X-Profile-Id"],
-    expose_headers=["X-Profile-Locked"],
+    expose_headers=["X-Profile-Locked", "X-Request-Id"],
 )
 
 
@@ -310,4 +408,8 @@ if os.path.isdir(FRONTEND_DIST):
         index_path = os.path.join(FRONTEND_DIST, "index.html")
         if os.path.isfile(index_path):
             return FileResponse(index_path)
+else:
+    @app.api_route("/", methods=["GET", "HEAD"])
+    def root_status():
+        return {"status": "ok", "service": "investtrack-api"}
         raise HTTPException(status_code=404, detail="Frontend not built")

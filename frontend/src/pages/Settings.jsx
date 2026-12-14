@@ -3,6 +3,7 @@ import { Download, KeyRound, Link2, Lock, Shield, Sparkles, Unlink, Upload, Volu
 import { api } from "../api/client";
 import { PasswordInput } from "../components/AuthWidgets";
 import GoogleButton from "../components/GoogleButton";
+import SecurityCenter from "../components/SecurityCenter";
 import { useToast } from "../components/ToastContext";
 import { useProfiles } from "../context/ProfileContext";
 import { useScene } from "../context/SceneContext";
@@ -497,6 +498,8 @@ export default function Settings({ user, onUserUpdated }) {
           </form>
         </div>
       </div>
+
+      <SecurityCenter user={user} onUserUpdated={onUserUpdated} />
     </div>
   );
 }

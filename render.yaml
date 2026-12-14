@@ -8,6 +8,10 @@ services:
     startCommand: gunicorn app.main:app -k uvicorn.workers.UvicornWorker -w 1 --bind 0.0.0.0:$PORT --graceful-timeout 30 --timeout 120
     healthCheckPath: /api/health
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.5"
+      - key: INVESTTRACK_ENV
+        value: "production"
       - key: REQUIRE_MONGODB
         value: "true"
       - key: MONGODB_URI
@@ -16,9 +20,19 @@ services:
         value: investtrack
       - key: INVESTTRACK_SECRET_KEY
         generateValue: true
+      - key: ENCRYPTION_KEY
+        generateValue: true
+      - key: ENCRYPTION_KEY_VERSION
+        value: "v1"
       - key: INVESTTRACK_COOKIE_SECURE
         value: "true"
       - key: INVESTTRACK_ALLOWED_ORIGINS
+        sync: false
+      - key: INVESTTRACK_ALLOWED_HOSTS
+        sync: false
+      - key: TURNSTILE_SITE_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: FIREBASE_PROJECT_ID
         sync: false

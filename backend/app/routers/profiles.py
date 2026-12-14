@@ -20,8 +20,11 @@ from ..security import (
     get_current_user,
     get_unlocked_profile_ids,
     hash_secret,
+    parse_device_info,
+    send_security_alert_email,
     validate_pin,
     verify_secret,
+    verify_totp_code,
 )
 from ..store import get_store
 
@@ -117,6 +120,8 @@ class ResetProfilePinRequest(BaseModel):
 
 class DeleteProfileRequest(BaseModel):
     confirm_name: str = Field(..., min_length=1)
+    password: Optional[str] = None
+    totp_code: Optional[str] = None
 
 
 def _serialize_profile(prof, unlocked_ids: set[int], store) -> dict:
@@ -238,6 +243,7 @@ def update_profile(
 @router.delete("/{profile_id}")
 def delete_profile(
     profile_id: int,
+    request: Request,
     payload: DeleteProfileRequest = Body(...),
     user=Depends(get_current_user),
     store=Depends(get_store),
@@ -255,14 +261,29 @@ def delete_profile(
             status_code=400,
             detail="Profile name confirmation does not match.",
         )
+    if payload.password is not None:
+        if not user.password_hash or not verify_secret(payload.password, user.password_hash):
+            raise HTTPException(status_code=401, detail="Account password is incorrect.")
+    if getattr(user, "totp_enabled", False):
+        if not payload.totp_code or not verify_totp_code(getattr(user, "totp_secret_enc", None), payload.totp_code):
+            raise HTTPException(status_code=401, detail="Valid 2FA code is required to delete a profile.")
 
     prof_name = prof.name
     store.delete_profile(profile_id, user.id)
+    dev = parse_device_info(request.headers.get("user-agent"))
     store.add_audit_log(
         user.id,
         "profile_deleted",
         target_id=str(profile_id),
         details=f"Deleted profile '{prof_name}'",
+        device_info=dev,
+        result="success",
+    )
+    send_security_alert_email(
+        user.email,
+        "Family Profile Deleted",
+        f"The family profile '{prof_name}' and its investment records were permanently deleted.",
+        device_info=dev,
     )
     return {"status": "deleted", "id": profile_id}
 

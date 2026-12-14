@@ -1,0 +1,64 @@
+name: Security & Quality Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1"
+
+jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  backend-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13.5"
+      - name: Install backend dependencies & pip-audit
+        working-directory: backend
+        run: |
+          pip install -r requirements.txt pip-audit
+      - name: Ruff static check & compileall
+        working-directory: backend
+        run: |
+          ruff check --select F app
+          python -m compileall -q app
+      - name: Dependency vulnerability audit (pip-audit)
+        working-directory: backend
+        run: |
+          pip-audit -r requirements.txt
+      - name: Run backend security & API tests
+        working-directory: backend
+        env:
+          INVESTTRACK_DISABLE_AUTH_DELAY: "true"
+        run: |
+          pytest tests/ --ignore=tests/test_playwright_e2e.py --ignore=tests/test_render_reliability.py
+
+  frontend-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: npm audit (fail on high/critical)
+        working-directory: frontend
+        run: npm audit --audit-level=high
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build

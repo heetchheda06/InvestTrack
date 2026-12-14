@@ -1,10 +1,24 @@
 from datetime import date, datetime
 from typing import List, Optional
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, TypeDecorator, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from .crypto import decrypt_field, encrypt_field
 from .database import Base
+
+
+class EncryptedText(TypeDecorator):
+    """Transparently encrypts/decrypts sensitive text columns using AES-256-GCM."""
+
+    impl = Text
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return encrypt_field(value)
+
+    def process_result_value(self, value, dialect):
+        return decrypt_field(value)
 
 
 ASSET_TYPES = (
@@ -59,7 +73,7 @@ class Profile(Base):
     relationship: Mapped[str] = mapped_column(String(40), nullable=False, default="Self")
     avatar: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     dob: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
-    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
     pin_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -78,6 +92,8 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     target_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    device_info: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    result: Mapped[str] = mapped_column(String(30), nullable=False, default="success")
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )
@@ -96,12 +112,12 @@ class Investment(Base):
     interest_rate: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     start_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     maturity_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
-    policy_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    policy_number: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
     sum_assured: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     premium_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     premium_frequency: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     # Mutual Fund fields
-    folio_number: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    folio_number: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
     invested_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     sip_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     sip_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -112,7 +128,7 @@ class Investment(Base):
     sip_stop_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     units_held_manual: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     # Fixed Deposit fields
-    fd_number: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    fd_number: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
     principal_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     tenure_years: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     tenure_months: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -131,7 +147,7 @@ class Investment(Base):
         Integer, ForeignKey("profiles.id", ondelete="CASCADE"), nullable=True, index=True
     )
     import_batch_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
-    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )
@@ -164,7 +180,7 @@ class Transaction(Base):
         Integer, ForeignKey("profiles.id", ondelete="CASCADE"), nullable=True, index=True
     )
     import_batch_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
-    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )
@@ -201,12 +217,38 @@ class User(Base):
     auth_provider: Mapped[str] = mapped_column(String(30), nullable=False, default="local")
     firebase_uid: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, unique=True, index=True)
     avatar_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    totp_secret_enc: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
+    totp_pending_secret_enc: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
+    totp_backup_codes_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    pending_deletion_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
+    family_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    refresh_token_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    device_info: Mapped[str] = mapped_column(String(200), nullable=False, default="Unknown device")
+    ip_masked: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+    last_active_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class RecoveryCode(Base):

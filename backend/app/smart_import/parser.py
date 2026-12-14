@@ -5,11 +5,23 @@ import csv
 import io
 import os
 import re
+import zipfile
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+import filetype
+
 MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024  # 20 MB
 MAX_FILES_PER_BATCH = 10
+MAX_UNCOMPRESSED_ZIP_BYTES = 50 * 1024 * 1024  # 50 MB zip bomb cap
+MAX_ZIP_RATIO = 100
+MAX_ROWS_PER_SHEET = 5000
+MAX_PDF_PAGES = 50
+
+BLOCKED_EXTENSIONS = {
+    ".xlsm", ".docm", ".exe", ".js", ".mjs", ".html", ".htm",
+    ".zip", ".bat", ".cmd", ".sh", ".ps1", ".vbs", ".dll", ".svg",
+}
 
 ALLOWED_EXTENSIONS = {
     ".xlsx",
@@ -89,27 +101,49 @@ def validate_file_magic(filename: str, data: bytes) -> str:
         )
 
     ext = os.path.splitext(filename.lower())[1]
+    if ext in BLOCKED_EXTENSIONS:
+        raise UnsupportedFileError(
+            f"Macro-enabled, script, archive, and executable files ('{ext}') are not allowed."
+        )
     if ext not in ALLOWED_EXTENSIONS:
         raise UnsupportedFileError(
             f"Unsupported file type '{ext or 'unknown'}'. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}"
         )
 
     # Reject executables / scripts disguised with allowed extension
-    if data.startswith(b"MZ") or data.startswith(b"\x7fELF"):
-        raise UnsupportedFileError(f"'{filename}' appears to be an executable binary.")
+    if data.startswith(b"MZ") or data.startswith(b"\x7fELF") or data.lstrip().lower().startswith(b"<script"):
+        raise UnsupportedFileError(f"'{filename}' appears to be an executable or script.")
+
+    kind = filetype.guess(data[:4096])
 
     if ext == ".pdf":
-        if not data.lstrip().startswith(b"%PDF-"):
+        if not data.lstrip().startswith(b"%PDF-") or (kind and kind.extension != "pdf"):
             raise UnsupportedFileError(f"'{filename}' is not a valid PDF file.")
     elif ext == ".png":
-        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        if not data.startswith(b"\x89PNG\r\n\x1a\n") or (kind and kind.extension != "png"):
             raise UnsupportedFileError(f"'{filename}' is not a valid PNG image.")
     elif ext in (".jpg", ".jpeg"):
-        if not data.startswith(b"\xff\xd8\xff"):
+        if not data.startswith(b"\xff\xd8\xff") or (kind and kind.extension != "jpg"):
             raise UnsupportedFileError(f"'{filename}' is not a valid JPEG image.")
     elif ext in (".xlsx", ".docx"):
         if not data.startswith(b"PK\x03\x04"):
             raise UnsupportedFileError(f"'{filename}' is not a valid Office Open XML file.")
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                total_uncompressed = 0
+                for info in zf.infolist():
+                    if "vbaproject.bin" in info.filename.lower():
+                        raise UnsupportedFileError(f"'{filename}' contains macros and was rejected.")
+                    total_uncompressed += info.file_size
+                    if total_uncompressed > MAX_UNCOMPRESSED_ZIP_BYTES:
+                        raise UnsupportedFileError(f"'{filename}' exceeds the uncompressed size safety limit (possible zip bomb).")
+                    if info.compress_size > 0 and (info.file_size / info.compress_size) > MAX_ZIP_RATIO:
+                        raise UnsupportedFileError(f"'{filename}' has a suspicious compression ratio (possible zip bomb).")
+        except zipfile.BadZipFile:
+            raise UnsupportedFileError(f"'{filename}' is a corrupted Office archive.")
+    elif ext in (".xls", ".doc"):
+        if not data.startswith(b"\xd0\xcf\x11\xe0"):
+            raise UnsupportedFileError(f"'{filename}' is not a valid legacy Office file.")
     elif ext in (".csv", ".txt"):
         if b"\x00" in data[:4096]:
             raise UnsupportedFileError(f"'{filename}' appears to be a binary file, not text/CSV.")

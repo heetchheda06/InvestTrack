@@ -16,7 +16,10 @@ from ..security import (
     get_active_profile,
     get_current_user,
     get_unlocked_profile_ids,
+    parse_device_info,
+    send_security_alert_email,
     verify_secret,
+    verify_totp_code,
 )
 from ..store import get_store
 
@@ -430,6 +433,7 @@ async def restore_backup(
     file: UploadFile = File(...),
     backup_password: str = Form(...),
     account_password: str = Form(...),
+    totp_code: Optional[str] = Form(default=None),
     target_profile_id: Optional[int] = Form(default=None),
     user=Depends(get_current_user),
     store=Depends(get_store),
@@ -439,6 +443,12 @@ async def restore_backup(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account password is incorrect.",
         )
+    if getattr(user, "totp_enabled", False):
+        if not totp_code or not verify_totp_code(getattr(user, "totp_secret_enc", None), totp_code):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Valid 2FA code is required to restore a backup.",
+            )
 
     if target_profile_id is not None:
         target_prof = store.get_profile(target_profile_id, owner_user_id=user.id)
@@ -492,4 +502,96 @@ async def restore_backup(
         )
 
     inv_count, tx_count = store.restore_all(validated_entries, profile_id=restore_pid)
+    dev = parse_device_info(request.headers.get("user-agent"))
+    store.add_audit_log(
+        user.id,
+        "backup_restored",
+        target_id=str(restore_pid),
+        details=f"Restored {inv_count} investments, {tx_count} transactions",
+        device_info=dev,
+        result="success",
+    )
+    send_security_alert_email(
+        user.email,
+        "Encrypted Backup Restored",
+        f"A backup was restored ({inv_count} investments, {tx_count} transactions).",
+        device_info=dev,
+    )
     return {"restored_investments": inv_count, "restored_transactions": tx_count}
+
+
+@router.get("/export-all")
+def export_all_user_data(
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    """Export all data owned by the authenticated user across unlocked profiles as JSON."""
+    profiles = store.list_profiles(user.id)
+    unlocked = get_unlocked_profile_ids(request, user.id)
+    export_profiles = []
+    for p in profiles:
+        if getattr(p, "pin_hash", None) and p.id not in unlocked:
+            export_profiles.append({"id": p.id, "name": p.name, "relationship": p.relationship, "locked": True})
+            continue
+        invs = store.list_investments(profile_id=p.id)
+        export_profiles.append(
+            {
+                "id": p.id,
+                "name": p.name,
+                "relationship": p.relationship,
+                "dob": p.dob.isoformat() if p.dob else None,
+                "notes": p.notes,
+                "investments": [
+                    {
+                        "name": inv.name,
+                        "asset_type": inv.asset_type,
+                        "symbol": inv.symbol,
+                        "platform": inv.platform,
+                        "status": inv.status,
+                        "notes": inv.notes,
+                        "transactions": [
+                            {
+                                "type": tx.type,
+                                "date": tx.date.isoformat(),
+                                "quantity": tx.quantity,
+                                "price": tx.price,
+                                "amount": tx.amount,
+                                "fees": tx.fees,
+                                "notes": tx.notes,
+                            }
+                            for tx in inv.transactions
+                        ],
+                    }
+                    for inv in invs
+                ],
+            }
+        )
+    payload = {
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "account": {"name": user.name, "email": user.email, "username": user.username},
+        "profiles": export_profiles,
+    }
+    return Response(
+        content=json.dumps(payload, indent=2),
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="investtrack_export_{date.today().isoformat()}.json"'
+        },
+    )
+
+
+@router.get("/privacy")
+def get_privacy_info():
+    return {
+        "stored_data": [
+            "Account profile (name, email, username, Argon2id-hashed password and PIN, optional encrypted TOTP secret).",
+            "Family profiles and portfolio records (policy numbers, FD numbers, folio numbers, and notes are encrypted at rest with AES-256-GCM).",
+            "Session metadata (browser/OS, masked IP) and security activity logs (retained for 180 days).",
+        ],
+        "ai_processing": [
+            "Only used when you explicitly trigger Smart Import and give consent.",
+            "PAN, Aadhaar, bank account, and policy numbers are masked before sending extracted text to the AI model.",
+            "Uploaded files are stored under random names in a private temporary folder and deleted immediately after import (or within 1 hour).",
+        ],
+    }

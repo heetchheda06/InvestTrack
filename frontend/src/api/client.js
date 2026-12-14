@@ -151,6 +151,21 @@ async function request(path, options = {}) {
   }
 
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith("/auth/") && !options._retriedRefresh) {
+      try {
+        const refreshRes = await fetch(`${BASE_URL}/auth/refresh`, {
+          method: "POST",
+          credentials: "include",
+        });
+        if (refreshRes.ok) {
+          const rData = await refreshRes.json();
+          if (rData?.csrf_token) memoryCsrfToken = rData.csrf_token;
+          return request(path, { ...options, _retriedRefresh: true });
+        }
+      } catch {
+        // fall through to session expired
+      }
+    }
     if (res.status === 401 && !path.startsWith("/auth/")) {
       window.dispatchEvent(new Event("investtrack:session-expired"));
     }
@@ -179,6 +194,7 @@ async function request(path, options = {}) {
 
 export const api = {
   // Auth
+  getAuthConfig: () => request("/auth/config", { retryColdStart: false }),
   getAuthMe: async () => {
     const data = await request("/auth/me", {
       timeoutMs: 12000,
@@ -229,6 +245,47 @@ export const api = {
     if (data?.csrf_token) memoryCsrfToken = data.csrf_token;
     return data;
   },
+  verify2faStep: async (payload) => {
+    const data = await request("/auth/2fa/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (data?.csrf_token) memoryCsrfToken = data.csrf_token;
+    return data;
+  },
+  setup2fa: () => request("/auth/2fa/setup", { method: "POST" }),
+  enable2fa: (payload) =>
+    request("/auth/2fa/enable", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  disable2fa: (payload) =>
+    request("/auth/2fa/disable", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  getSessions: () => request("/auth/sessions"),
+  revokeSession: (sessionId) =>
+    request(`/auth/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),
+  revokeAllSessions: (keepCurrent = false) =>
+    request(`/auth/sessions/revoke-all?keep_current=${keepCurrent ? "true" : "false"}`, {
+      method: "POST",
+    }),
+  getSecurityActivity: () => request("/auth/security-activity"),
+  sendTestEmail: () => request("/auth/test-email", { method: "POST" }),
+  scheduleAccountDeletion: (payload) =>
+    request("/auth/account/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  cancelAccountDeletion: () =>
+    request("/auth/account/cancel-delete", { method: "POST" }),
+  exportAllDataUrl: () => `${BASE_URL}/data/export-all`,
+  getPrivacyInfo: () => request("/data/privacy"),
   googleLogin: (idToken) =>
     request("/auth/google", {
       method: "POST",

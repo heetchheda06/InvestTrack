@@ -1,17 +1,25 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import io
 import json
 import logging
 import os
 import re
 import secrets
 import smtplib
+import ssl
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any, Optional
 
+import httpx
 import jwt
+import pyotp
+import qrcode
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from cryptography.hazmat.primitives import hashes
@@ -26,12 +34,14 @@ logger = logging.getLogger("investtrack.security")
 
 _ph = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
 
-SESSION_COOKIE_NAME = "investtrack_session"
-CSRF_COOKIE_NAME = "investtrack_csrf"
+SESSION_COOKIE_NAME = os.getenv("INVESTTRACK_SESSION_COOKIE", "investtrack_session")
+REFRESH_COOKIE_NAME = os.getenv("INVESTTRACK_REFRESH_COOKIE", "investtrack_refresh")
+CSRF_COOKIE_NAME = os.getenv("INVESTTRACK_CSRF_COOKIE", "investtrack_csrf")
 PROFILE_UNLOCK_COOKIE_NAME = "investtrack_profile_unlocks"
 COOKIE_SECURE = os.getenv("INVESTTRACK_COOKIE_SECURE", "false").lower() == "true"
-COOKIE_SAMESITE = "none" if COOKIE_SECURE else "lax"
-SESSION_MINUTES = 30
+COOKIE_SAMESITE = os.getenv("INVESTTRACK_COOKIE_SAMESITE", "none" if COOKIE_SECURE else "strict")
+SESSION_MINUTES = 15
+REFRESH_DAYS = 7
 STEP_TOKEN_MINUTES = 5
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_MINUTES = 15
@@ -168,15 +178,89 @@ def decode_step_token(token: str, expected_step: str) -> dict[str, Any]:
     return payload
 
 
-def create_session_token(user_id: int) -> str:
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def parse_device_info(user_agent: Optional[str]) -> str:
+    ua = (user_agent or "").strip()
+    if not ua:
+        return "Unknown device"
+    browser = "Browser"
+    for name, pat in (
+        ("Edge", r"Edg/"),
+        ("Chrome", r"Chrome/"),
+        ("Firefox", r"Firefox/"),
+        ("Safari", r"Safari/"),
+        ("Mobile App", r"okhttp|CFNetwork|Dalvik"),
+    ):
+        if re.search(pat, ua):
+            browser = name
+            break
+    os_name = "Unknown OS"
+    for name, pat in (
+        ("Windows", r"Windows"),
+        ("macOS", r"Macintosh|Mac OS X"),
+        ("Android", r"Android"),
+        ("iOS", r"iPhone|iPad"),
+        ("Linux", r"Linux"),
+    ):
+        if re.search(pat, ua):
+            os_name = name
+            break
+    return f"{browser} on {os_name}"
+
+
+def mask_ip(ip: Optional[str]) -> str:
+    if not ip:
+        return "unknown"
+    if "." in ip:
+        parts = ip.split(".")
+        if len(parts) == 4:
+            return f"{parts[0]}.{parts[1]}.xxx.xxx"
+    if ":" in ip:
+        parts = ip.split(":")
+        return ":".join(parts[:3]) + ":xxxx"
+    return "masked"
+
+
+def create_session_token(user_id: int, session_id: Optional[str] = None) -> str:
     now = datetime.now(timezone.utc)
-    payload = {
+    payload: dict[str, Any] = {
         "sub": str(user_id),
         "step": "authenticated",
         "iat": now,
         "exp": now + timedelta(minutes=SESSION_MINUTES),
     }
+    if session_id:
+        payload["sid"] = session_id
     return jwt.encode(payload, SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def create_refresh_jwt(
+    user_id: int, session_id: str, family_id: str, raw_secret: str
+) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(user_id),
+        "sid": session_id,
+        "fid": family_id,
+        "jti": raw_secret,
+        "step": "refresh",
+        "iat": now,
+        "exp": now + timedelta(days=REFRESH_DAYS),
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def decode_refresh_jwt(token: str) -> Optional[dict[str, Any]]:
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        if payload.get("step") != "refresh" or not payload.get("sid") or not payload.get("fid"):
+            return None
+        return payload
+    except jwt.InvalidTokenError:
+        return None
 
 
 def decode_session_token(token: str) -> Optional[dict[str, Any]]:
@@ -204,6 +288,15 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session expired or invalid. Please sign in again.",
         )
+    sid = payload.get("sid")
+    if sid:
+        sess = store.get_session(sid)
+        if not sess or sess.revoked:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been revoked. Please sign in again.",
+            )
+        request.state.session_id = sid
     user = store.get_user_by_id(int(payload["sub"]))
     if not user:
         raise HTTPException(
@@ -292,17 +385,53 @@ def get_active_profile(
     return profile
 
 
+_IST = timezone(timedelta(hours=5, minutes=30))
+_EMAIL_RATE_BUCKETS: dict[str, list[float]] = {}
+_EMAIL_RATE_LOCK = threading.Lock()
+
+
+def _allow_outgoing_email(to_email: str, event_type: str, max_per_hour: int = 5) -> bool:
+    key = f"{to_email.strip().lower()}::{event_type}"
+    now = time.time()
+    with _EMAIL_RATE_LOCK:
+        stamps = [t for t in _EMAIL_RATE_BUCKETS.get(key, []) if now - t < 3600.0]
+        if len(stamps) >= max_per_hour:
+            _EMAIL_RATE_BUCKETS[key] = stamps
+            return False
+        stamps.append(now)
+        _EMAIL_RATE_BUCKETS[key] = stamps
+        return True
+
+
+def _smtp_send_message(msg: EmailMessage) -> None:
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_pass = os.getenv("SMTP_PASSWORD", "")
+    ctx = ssl.create_default_context()
+    with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+        server.ehlo()
+        server.starttls(context=ctx)
+        server.ehlo()
+        if smtp_user:
+            server.login(smtp_user, smtp_pass)
+        server.send_message(msg)
+
+
 def send_otp_email(to_email: str, otp: str, purpose: str) -> None:
-    smtp_host = os.getenv("SMTP_HOST")
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
     if not smtp_host:
-        # Dev mode fallback: print to server console (never log passwords/PINs)
-        print(f"[DEV OTP] Purpose={purpose} To={to_email} Code={otp} (valid {OTP_EXPIRY_MINUTES}m)")
+        if os.getenv("INVESTTRACK_ENV", "").lower() != "production":
+            print(f"[DEV OTP] Purpose={purpose} To={mask_email(to_email)} Code={otp} (valid {OTP_EXPIRY_MINUTES}m)")
         return
 
-    smtp_port = int(os.getenv("SMTP_PORT", "587"))
-    smtp_user = os.getenv("SMTP_USER", "")
-    smtp_pass = os.getenv("SMTP_PASSWORD", "")
+    if not _allow_outgoing_email(to_email, f"otp:{purpose}"):
+        logger.warning("Email rate limit reached for OTP (%s)", mask_email(to_email))
+        return
+
+    smtp_user = os.getenv("SMTP_USER", "").strip()
     smtp_from = os.getenv("SMTP_FROM", smtp_user or "noreply@investtrack.local")
+    ist_now = datetime.now(_IST).strftime("%Y-%m-%d %H:%M:%S IST")
 
     msg = EmailMessage()
     msg["Subject"] = f"InvestTrack Verification Code ({purpose.replace('_', ' ').title()})"
@@ -310,15 +439,207 @@ def send_otp_email(to_email: str, otp: str, purpose: str) -> None:
     msg["To"] = to_email
     msg.set_content(
         f"Your InvestTrack 6-digit verification code is: {otp}\n\n"
-        f"It expires in {OTP_EXPIRY_MINUTES} minutes and can only be used once.\n"
-        f"If you did not request this, ignore this email."
+        f"Time: {ist_now}\n"
+        f"It expires in {OTP_EXPIRY_MINUTES} minutes and can only be used once.\n\n"
+        f"This wasn't me: If you did not request this code, sign in immediately, revoke all active sessions, and change your password and PIN."
     )
 
-    with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
-        server.starttls()
-        if smtp_user:
-            server.login(smtp_user, smtp_pass)
-        server.send_message(msg)
+    last_exc: Optional[Exception] = None
+    for attempt in range(2):
+        try:
+            _smtp_send_message(msg)
+            return
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(0.3)
+    logger.warning("Failed to send OTP email after retry: %s", type(last_exc).__name__)
+    raise last_exc
+
+
+def send_security_alert_email(
+    to_email: str,
+    event_title: str,
+    details: str,
+    device_info: Optional[str] = None,
+    user_id: Optional[int] = None,
+    async_send: bool = True,
+    raise_on_error: bool = False,
+) -> bool:
+    """Send a security alert via Brevo/free SMTP with STARTTLS, retry once, and 5/hr rate limit."""
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    if not smtp_host:
+        logger.warning(
+            "SMTP_HOST not configured; skipping security alert email (%s for %s)",
+            event_title,
+            mask_email(to_email),
+        )
+        return False
+
+    if not _allow_outgoing_email(to_email, f"alert:{event_title}"):
+        logger.warning("Outgoing email rate limit reached for %s (%s)", mask_email(to_email), event_title)
+        return False
+
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_from = os.getenv("SMTP_FROM", smtp_user or "noreply@investtrack.local")
+    ist_now = datetime.now(_IST).strftime("%Y-%m-%d %H:%M:%S IST")
+
+    msg = EmailMessage()
+    msg["Subject"] = f"InvestTrack Security Alert: {event_title}"
+    msg["From"] = smtp_from
+    msg["To"] = to_email
+    device_line = f"Device / Browser: {device_info}\n" if device_info else ""
+    msg.set_content(
+        f"Security Alert: {event_title}\n\n"
+        f"{details}\n"
+        f"{device_line}"
+        f"Time (IST): {ist_now}\n\n"
+        f"This wasn't me? Open InvestTrack -> Settings -> Logged-in Devices, click 'Log out everywhere', and change your password, PIN, and 2FA settings immediately."
+    )
+
+    def _deliver() -> bool:
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                _smtp_send_message(msg)
+                return True
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 0:
+                    time.sleep(0.3)
+        logger.warning("Security alert email failed after retry (%s): %s", event_title, type(last_exc).__name__)
+        if user_id is not None:
+            try:
+                from .database import SessionLocal
+                from .store import MongoStore, SQLStore
+                if os.getenv("MONGODB_URI"):
+                    MongoStore().add_audit_log(
+                        user_id,
+                        "email_delivery_failed",
+                        details=f"Failed to deliver '{event_title}' alert",
+                        result="failed",
+                    )
+                else:
+                    db = SessionLocal()
+                    try:
+                        SQLStore(db).add_audit_log(
+                            user_id,
+                            "email_delivery_failed",
+                            details=f"Failed to deliver '{event_title}' alert",
+                            result="failed",
+                        )
+                    finally:
+                        db.close()
+            except Exception:
+                pass
+        if raise_on_error and last_exc is not None:
+            raise last_exc
+        return False
+
+    if async_send and not raise_on_error:
+        threading.Thread(target=_deliver, daemon=True).start()
+        return True
+    return _deliver()
+
+
+def generate_totp_secret() -> str:
+    return pyotp.random_base32()
+
+
+def build_totp_uri_and_qr(secret: str, email: str) -> tuple[str, str]:
+    uri = pyotp.totp.TOTP(secret).provisioning_uri(name=email, issuer_name="InvestTrack")
+    img = qrcode.make(uri)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return uri, f"data:image/png;base64,{b64}"
+
+
+def verify_totp_code(secret: Optional[str], code: str) -> bool:
+    if not secret or not code:
+        return False
+    cleaned = re.sub(r"\s+", "", code)
+    if not re.fullmatch(r"\d{6}", cleaned):
+        return False
+    return bool(pyotp.TOTP(secret).verify(cleaned, valid_window=1))
+
+
+_USED_TURNSTILE_TOKENS: dict[str, float] = {}
+
+
+def verify_turnstile_token(token: Optional[str], remote_ip: Optional[str] = None) -> None:
+    secret = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
+    is_prod = (
+        os.getenv("INVESTTRACK_ENV", "").lower() == "production"
+        or os.getenv("REQUIRE_MONGODB", "false").lower() == "true"
+    )
+    required = is_prod or os.getenv("TURNSTILE_REQUIRED", "false").lower() == "true"
+    if not secret:
+        if required:
+            logger.error("TURNSTILE_SECRET_KEY is missing in production; refusing request.")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Verification failed, please try again",
+            )
+        return
+    if not token or not token.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verification failed, please try again",
+        )
+    tok = token.strip()
+    now = time.time()
+    # Prune expired tokens and reject replayed tokens
+    for k in [k for k, exp in _USED_TURNSTILE_TOKENS.items() if exp < now]:
+        _USED_TURNSTILE_TOKENS.pop(k, None)
+    tok_hash = hash_token(tok)
+    if tok_hash in _USED_TURNSTILE_TOKENS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Verification failed, please try again",
+        )
+
+    payload: dict[str, Any] = {"secret": secret, "response": tok}
+    if remote_ip:
+        payload["remoteip"] = remote_ip
+    try:
+        resp = httpx.post(
+            "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+            data=payload,
+            timeout=5.0,
+        )
+        data = resp.json() if resp.status_code == 200 else {}
+    except Exception as exc:
+        logger.warning("Turnstile verification request failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Verification failed, please try again",
+        )
+    if not data.get("success"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Verification failed, please try again",
+        )
+    _USED_TURNSTILE_TOKENS[tok_hash] = now + 300.0
+
+
+def validate_bot_filters(
+    honeypot: Optional[str], form_started_at: Optional[float], min_seconds: float = 1.2
+) -> None:
+    if honeypot and honeypot.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Request rejected by security filter.",
+        )
+    if form_started_at is not None and form_started_at > 0:
+        # Accept milliseconds or seconds epoch
+        started_sec = form_started_at / 1000.0 if form_started_at > 1e12 else form_started_at
+        elapsed = time.time() - started_sec
+        if 0 <= elapsed < min_seconds:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please take a moment before submitting.",
+            )
 
 
 def _derive_backup_key(password: str, salt: bytes) -> bytes:

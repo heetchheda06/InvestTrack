@@ -11,6 +11,7 @@ from pymongo import MongoClient, ReturnDocument
 from pymongo.errors import AutoReconnect, ConnectionFailure
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from .crypto import decrypt_field, encrypt_field
 from .database import get_db
 from .models import (
     MAX_FAMILY_PROFILES,
@@ -26,6 +27,7 @@ from .models import (
     RecoveryCode,
     Transaction,
     User,
+    UserSession,
 )
 
 
@@ -295,6 +297,8 @@ class SQLStore:
         action: str,
         target_id: Optional[str] = None,
         details: Optional[str] = None,
+        device_info: Optional[str] = None,
+        result: str = "success",
     ) -> None:
         self.db.add(
             AuditLog(
@@ -302,9 +306,132 @@ class SQLStore:
                 action=action,
                 target_id=target_id,
                 details=details,
+                device_info=device_info,
+                result=result,
             )
         )
         self.db.commit()
+
+    def list_audit_logs(self, user_id: int, limit: int = 100) -> list[AuditLog]:
+        return (
+            self.db.query(AuditLog)
+            .filter(AuditLog.user_id == user_id)
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .limit(limit)
+            .all()
+        )
+
+    # --- Sessions ---
+    def create_session(
+        self,
+        session_id: str,
+        family_id: str,
+        user_id: int,
+        refresh_token_hash: str,
+        device_info: str,
+        ip_masked: Optional[str],
+        expires_at: datetime,
+    ) -> UserSession:
+        now = _utc_now()
+        sess = UserSession(
+            id=session_id,
+            family_id=family_id,
+            user_id=user_id,
+            refresh_token_hash=refresh_token_hash,
+            device_info=device_info[:200],
+            ip_masked=ip_masked,
+            created_at=now,
+            last_active_at=now,
+            expires_at=expires_at,
+            revoked=False,
+        )
+        self.db.add(sess)
+        self.db.commit()
+        self.db.refresh(sess)
+        return sess
+
+    def get_session(self, session_id: str) -> Optional[UserSession]:
+        return self.db.query(UserSession).filter(UserSession.id == session_id).first()
+
+    def rotate_session_refresh_token(
+        self, session_id: str, new_refresh_hash: str, new_expires_at: datetime
+    ) -> None:
+        sess = self.get_session(session_id)
+        if sess:
+            sess.refresh_token_hash = new_refresh_hash
+            sess.last_active_at = _utc_now()
+            sess.expires_at = new_expires_at
+            self.db.commit()
+
+    def touch_session(self, session_id: str) -> None:
+        sess = self.get_session(session_id)
+        if sess and not sess.revoked:
+            sess.last_active_at = _utc_now()
+            self.db.commit()
+
+    def revoke_session(self, session_id: str, user_id: Optional[int] = None) -> bool:
+        q = self.db.query(UserSession).filter(UserSession.id == session_id)
+        if user_id is not None:
+            q = q.filter(UserSession.user_id == user_id)
+        sess = q.first()
+        if not sess:
+            return False
+        sess.revoked = True
+        self.db.commit()
+        return True
+
+    def revoke_session_family(self, family_id: str) -> None:
+        self.db.query(UserSession).filter(UserSession.family_id == family_id).update(
+            {UserSession.revoked: True}, synchronize_session=False
+        )
+        self.db.commit()
+
+    def revoke_all_user_sessions(
+        self, user_id: int, except_session_id: Optional[str] = None
+    ) -> int:
+        q = self.db.query(UserSession).filter(
+            UserSession.user_id == user_id, UserSession.revoked.is_(False)
+        )
+        if except_session_id:
+            q = q.filter(UserSession.id != except_session_id)
+        count = q.update({UserSession.revoked: True}, synchronize_session=False)
+        self.db.commit()
+        return int(count)
+
+    def list_user_sessions(self, user_id: int) -> list[UserSession]:
+        now = _utc_now()
+        return (
+            self.db.query(UserSession)
+            .filter(
+                UserSession.user_id == user_id,
+                UserSession.revoked.is_(False),
+                UserSession.expires_at > now,
+            )
+            .order_by(UserSession.last_active_at.desc())
+            .all()
+        )
+
+    def delete_user_account(self, user_id: int) -> bool:
+        user = self.get_user_by_id(user_id)
+        if not user:
+            return False
+        prof_ids = [
+            p.id for p in self.db.query(Profile).filter(Profile.owner_user_id == user_id).all()
+        ]
+        if prof_ids:
+            self.db.query(ImportItem).filter(ImportItem.profile_id.in_(prof_ids)).delete(synchronize_session=False)
+            self.db.query(ImportJob).filter(ImportJob.profile_id.in_(prof_ids)).delete(synchronize_session=False)
+            self.db.query(AlertState).filter(AlertState.profile_id.in_(prof_ids)).delete(synchronize_session=False)
+            self.db.query(Transaction).filter(Transaction.profile_id.in_(prof_ids)).delete(synchronize_session=False)
+            self.db.query(Investment).filter(Investment.profile_id.in_(prof_ids)).delete(synchronize_session=False)
+            self.db.query(Profile).filter(Profile.owner_user_id == user_id).delete(synchronize_session=False)
+        self.db.query(UserSession).filter(UserSession.user_id == user_id).delete(synchronize_session=False)
+        self.db.query(RecoveryCode).filter(RecoveryCode.user_id == user_id).delete(synchronize_session=False)
+        self.db.query(OtpCode).filter(OtpCode.user_id == user_id).delete(synchronize_session=False)
+        self.db.query(AuditLog).filter(AuditLog.user_id == user_id).delete(synchronize_session=False)
+        self.db.delete(user)
+        self.db.commit()
+        return True
 
     def migrate_family_profiles(self) -> None:
         users = self.db.query(User).order_by(User.id.asc()).all()
@@ -768,6 +895,11 @@ def ensure_mongo_indexes(db) -> None:
     db["import_items"].create_index([("job_id", 1), ("profile_id", 1)])
     db["audit_logs"].create_index("id", unique=True)
     db["audit_logs"].create_index("user_id")
+    db["audit_logs"].create_index("created_at", expireAfterSeconds=180 * 24 * 3600)
+    db["user_sessions"].create_index("id", unique=True)
+    db["user_sessions"].create_index("user_id")
+    db["user_sessions"].create_index("family_id")
+    db["user_sessions"].create_index("expires_at", expireAfterSeconds=0)
     db["rate_limits"].create_index("key", unique=True)
     db["rate_limits"].create_index("expires_at", expireAfterSeconds=0)
 
@@ -854,6 +986,11 @@ class MongoStore:
             auth_provider=doc.get("auth_provider", "local"),
             firebase_uid=doc.get("firebase_uid"),
             avatar_url=doc.get("avatar_url"),
+            totp_enabled=bool(doc.get("totp_enabled", False)),
+            totp_secret_enc=decrypt_field(doc.get("totp_secret_enc")),
+            totp_pending_secret_enc=decrypt_field(doc.get("totp_pending_secret_enc")),
+            totp_backup_codes_json=doc.get("totp_backup_codes_json"),
+            pending_deletion_at=_to_dt(doc.get("pending_deletion_at")),
             created_at=_to_dt(doc.get("created_at")),
             updated_at=_to_dt(doc.get("updated_at")),
         )
@@ -869,7 +1006,7 @@ class MongoStore:
             price=doc.get("price"),
             amount=doc["amount"],
             fees=doc.get("fees", 0.0),
-            notes=doc.get("notes"),
+            notes=decrypt_field(doc.get("notes")),
             created_at=_to_dt(doc.get("created_at")) or _utc_now(),
             investment=inv,
         )
@@ -887,11 +1024,11 @@ class MongoStore:
             interest_rate=doc.get("interest_rate"),
             start_date=_to_date(doc.get("start_date")),
             maturity_date=_to_date(doc.get("maturity_date")),
-            policy_number=doc.get("policy_number"),
+            policy_number=decrypt_field(doc.get("policy_number")),
             sum_assured=doc.get("sum_assured"),
             premium_amount=doc.get("premium_amount"),
             premium_frequency=doc.get("premium_frequency"),
-            folio_number=doc.get("folio_number"),
+            folio_number=decrypt_field(doc.get("folio_number")),
             invested_amount=doc.get("invested_amount"),
             sip_status=doc.get("sip_status"),
             sip_amount=doc.get("sip_amount"),
@@ -901,7 +1038,7 @@ class MongoStore:
             sip_end_date=_to_date(doc.get("sip_end_date")),
             sip_stop_date=_to_date(doc.get("sip_stop_date")),
             units_held_manual=doc.get("units_held_manual"),
-            fd_number=doc.get("fd_number"),
+            fd_number=decrypt_field(doc.get("fd_number")),
             principal_amount=doc.get("principal_amount"),
             tenure_years=doc.get("tenure_years"),
             tenure_months=doc.get("tenure_months"),
@@ -916,7 +1053,7 @@ class MongoStore:
             maturity_amount_is_manual=bool(doc.get("maturity_amount_is_manual", False)),
             tds_note=doc.get("tds_note"),
             status=doc.get("status", "active"),
-            notes=doc.get("notes"),
+            notes=decrypt_field(doc.get("notes")),
             created_at=_to_dt(doc.get("created_at")) or _utc_now(),
             updated_at=_to_dt(doc.get("updated_at")) or _utc_now(),
             transactions=list(txs),
@@ -973,6 +1110,9 @@ class MongoStore:
 
     def update_user_fields(self, user_id: int, updates: dict[str, Any]) -> None:
         upd = dict(updates)
+        for sec_field in ("totp_secret_enc", "totp_pending_secret_enc"):
+            if sec_field in upd and upd[sec_field] is not None:
+                upd[sec_field] = encrypt_field(upd[sec_field])
         upd["updated_at"] = _utc_now()
         self.db["users"].update_one({"id": user_id}, {"$set": upd})
 
@@ -1084,7 +1224,7 @@ class MongoStore:
             relationship=doc.get("relationship", "Self"),
             avatar=doc.get("avatar"),
             dob=_to_date(doc.get("dob")),
-            notes=doc.get("notes"),
+            notes=decrypt_field(doc.get("notes")),
             pin_hash=doc.get("pin_hash"),
             is_default=bool(doc.get("is_default", False)),
             created_at=_to_dt(doc.get("created_at")) or _utc_now(),
@@ -1148,6 +1288,8 @@ class MongoStore:
         doc["id"] = self._next_id("profiles")
         doc["owner_user_id"] = owner_user_id
         doc["dob"] = _ser_date(doc.get("dob"))
+        if doc.get("notes") is not None:
+            doc["notes"] = encrypt_field(doc["notes"])
         doc.setdefault("is_default", False)
         doc["created_at"] = now
         doc["updated_at"] = now
@@ -1160,6 +1302,8 @@ class MongoStore:
         upd = dict(updates)
         if "dob" in upd:
             upd["dob"] = _ser_date(upd["dob"])
+        if "notes" in upd and upd["notes"] is not None:
+            upd["notes"] = encrypt_field(upd["notes"])
         upd["updated_at"] = _utc_now()
         res = self.db["profiles"].update_one(
             {"id": profile_id, "owner_user_id": owner_user_id}, {"$set": upd}
@@ -1186,6 +1330,8 @@ class MongoStore:
         action: str,
         target_id: Optional[str] = None,
         details: Optional[str] = None,
+        device_info: Optional[str] = None,
+        result: str = "success",
     ) -> None:
         self.db["audit_logs"].insert_one(
             {
@@ -1194,9 +1340,150 @@ class MongoStore:
                 "action": action,
                 "target_id": target_id,
                 "details": details,
+                "device_info": device_info,
+                "result": result,
                 "created_at": _utc_now(),
             }
         )
+
+    def list_audit_logs(self, user_id: int, limit: int = 100) -> list[SimpleNamespace]:
+        docs = list(
+            self.db["audit_logs"]
+            .find({"user_id": user_id})
+            .sort([("created_at", -1), ("id", -1)])
+            .limit(limit)
+        )
+        return [
+            SimpleNamespace(
+                id=d["id"],
+                user_id=d["user_id"],
+                action=d["action"],
+                target_id=d.get("target_id"),
+                details=d.get("details"),
+                device_info=d.get("device_info"),
+                result=d.get("result", "success"),
+                created_at=_to_dt(d.get("created_at")) or _utc_now(),
+            )
+            for d in docs
+        ]
+
+    # --- Sessions ---
+    def create_session(
+        self,
+        session_id: str,
+        family_id: str,
+        user_id: int,
+        refresh_token_hash: str,
+        device_info: str,
+        ip_masked: Optional[str],
+        expires_at: datetime,
+    ) -> SimpleNamespace:
+        now = _utc_now()
+        doc = {
+            "id": session_id,
+            "family_id": family_id,
+            "user_id": user_id,
+            "refresh_token_hash": refresh_token_hash,
+            "device_info": device_info[:200],
+            "ip_masked": ip_masked,
+            "created_at": now,
+            "last_active_at": now,
+            "expires_at": expires_at,
+            "revoked": False,
+        }
+        self.db["user_sessions"].insert_one(doc)
+        return SimpleNamespace(**doc)
+
+    @staticmethod
+    def _doc_to_session(doc: Optional[dict]) -> Optional[SimpleNamespace]:
+        if not doc:
+            return None
+        return SimpleNamespace(
+            id=doc["id"],
+            family_id=doc["family_id"],
+            user_id=doc["user_id"],
+            refresh_token_hash=doc["refresh_token_hash"],
+            device_info=doc.get("device_info", "Unknown device"),
+            ip_masked=doc.get("ip_masked"),
+            created_at=_to_dt(doc.get("created_at")) or _utc_now(),
+            last_active_at=_to_dt(doc.get("last_active_at")) or _utc_now(),
+            expires_at=_to_dt(doc.get("expires_at")) or _utc_now(),
+            revoked=bool(doc.get("revoked", False)),
+        )
+
+    def get_session(self, session_id: str) -> Optional[SimpleNamespace]:
+        return self._doc_to_session(self.db["user_sessions"].find_one({"id": session_id}))
+
+    def rotate_session_refresh_token(
+        self, session_id: str, new_refresh_hash: str, new_expires_at: datetime
+    ) -> None:
+        self.db["user_sessions"].update_one(
+            {"id": session_id},
+            {
+                "$set": {
+                    "refresh_token_hash": new_refresh_hash,
+                    "last_active_at": _utc_now(),
+                    "expires_at": new_expires_at,
+                }
+            },
+        )
+
+    def touch_session(self, session_id: str) -> None:
+        self.db["user_sessions"].update_one(
+            {"id": session_id, "revoked": {"$ne": True}},
+            {"$set": {"last_active_at": _utc_now()}},
+        )
+
+    def revoke_session(self, session_id: str, user_id: Optional[int] = None) -> bool:
+        q: dict[str, Any] = {"id": session_id}
+        if user_id is not None:
+            q["user_id"] = user_id
+        res = self.db["user_sessions"].update_one(q, {"$set": {"revoked": True}})
+        return res.matched_count > 0
+
+    def revoke_session_family(self, family_id: str) -> None:
+        self.db["user_sessions"].update_many(
+            {"family_id": family_id}, {"$set": {"revoked": True}}
+        )
+
+    def revoke_all_user_sessions(
+        self, user_id: int, except_session_id: Optional[str] = None
+    ) -> int:
+        q: dict[str, Any] = {"user_id": user_id, "revoked": {"$ne": True}}
+        if except_session_id:
+            q["id"] = {"$ne": except_session_id}
+        res = self.db["user_sessions"].update_many(q, {"$set": {"revoked": True}})
+        return int(res.modified_count)
+
+    def list_user_sessions(self, user_id: int) -> list[SimpleNamespace]:
+        now = _utc_now()
+        docs = list(
+            self.db["user_sessions"]
+            .find({"user_id": user_id, "revoked": {"$ne": True}, "expires_at": {"$gt": now}})
+            .sort([("last_active_at", -1)])
+        )
+        return [self._doc_to_session(d) for d in docs]
+
+    def delete_user_account(self, user_id: int) -> bool:
+        user = self.get_user_by_id(user_id)
+        if not user:
+            return False
+        prof_ids = [
+            d["id"] for d in self.db["profiles"].find({"owner_user_id": user_id}, {"id": 1})
+        ]
+        if prof_ids:
+            self.db["import_items"].delete_many({"profile_id": {"$in": prof_ids}})
+            self.db["import_jobs"].delete_many({"profile_id": {"$in": prof_ids}})
+            self.db["alert_states"].delete_many({"profile_id": {"$in": prof_ids}})
+            self.db["transactions"].delete_many({"profile_id": {"$in": prof_ids}})
+            self.db["investments"].delete_many({"profile_id": {"$in": prof_ids}})
+            self.db["profiles"].delete_many({"owner_user_id": user_id})
+        self.db["user_sessions"].delete_many({"user_id": user_id})
+        self.db["recovery_codes"].delete_many({"user_id": user_id})
+        self.db["otp_codes"].delete_many({"user_id": user_id})
+        self.db["audit_logs"].delete_many({"user_id": user_id})
+        self.db["users"].delete_one({"id": user_id})
+        return True
 
     def migrate_family_profiles(self) -> None:
         users = list(self.db["users"].find({}).sort("id", 1))
@@ -1269,6 +1556,9 @@ class MongoStore:
         doc["sip_stop_date"] = _ser_date(doc.get("sip_stop_date"))
         doc.setdefault("status", "active")
         doc.setdefault("maturity_amount_is_manual", False)
+        for enc_f in ("policy_number", "folio_number", "fd_number", "notes"):
+            if doc.get(enc_f) is not None:
+                doc[enc_f] = encrypt_field(doc[enc_f])
         doc["created_at"] = now
         doc["updated_at"] = now
         self.db["investments"].insert_one(doc)
@@ -1284,6 +1574,9 @@ class MongoStore:
         for dfield in ("start_date", "maturity_date", "sip_start_date", "sip_end_date", "sip_stop_date"):
             if dfield in upd:
                 upd[dfield] = _ser_date(upd[dfield])
+        for enc_f in ("policy_number", "folio_number", "fd_number", "notes"):
+            if enc_f in upd and upd[enc_f] is not None:
+                upd[enc_f] = encrypt_field(upd[enc_f])
         upd["updated_at"] = _utc_now()
         q: dict[str, Any] = {"id": investment_id}
         if profile_id is not None:
@@ -1346,7 +1639,7 @@ class MongoStore:
             if asset_type and inv.asset_type != asset_type:
                 continue
             if term:
-                notes = (d.get("notes") or "").lower()
+                notes = (decrypt_field(d.get("notes")) or "").lower()
                 if term not in inv.name.lower() and term not in notes:
                     continue
             results.append(self._doc_to_tx(d, inv))
@@ -1368,6 +1661,8 @@ class MongoStore:
         doc = dict(data)
         doc["id"] = self._next_id("transactions")
         doc["date"] = _ser_date(doc["date"])
+        if doc.get("notes") is not None:
+            doc["notes"] = encrypt_field(doc["notes"])
         if doc.get("profile_id") is None:
             inv_doc = self.db["investments"].find_one({"id": doc["investment_id"]})
             if inv_doc and inv_doc.get("profile_id") is not None:
@@ -1392,6 +1687,8 @@ class MongoStore:
         upd = dict(updates)
         if "date" in upd:
             upd["date"] = _ser_date(upd["date"])
+        if "notes" in upd and upd["notes"] is not None:
+            upd["notes"] = encrypt_field(upd["notes"])
         res = self.db["transactions"].update_one({"id": transaction_id}, {"$set": upd})
         if res.matched_count == 0:
             return None
