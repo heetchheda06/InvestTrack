@@ -157,10 +157,14 @@ export default function InvestmentModal({
       });
     } else {
       setMatDateTouched(false);
+      const isDefaultFd = (defaultAssetType || "stock_etf") === "fd";
       setForm({
         ...EMPTY_FORM,
         asset_type: defaultAssetType || "stock_etf",
-        start_date: todayISO(),
+        start_date: isDefaultFd ? "" : todayISO(),
+        tenure_years: isDefaultFd ? "0" : "1",
+        tenure_months: "0",
+        tenure_days: "0",
         stock_purchase_date: todayISO(),
         sip_start_date: todayISO(),
       });
@@ -319,17 +323,9 @@ export default function InvestmentModal({
       if (form.interest_rate === "" || Number(form.interest_rate) < 0 || Number(form.interest_rate) > 100) {
         next.interest_rate = "Interest rate must be between 0 and 100.";
       }
-      const tTotal =
-        Number(form.tenure_years || 0) +
-        Number(form.tenure_months || 0) +
-        Number(form.tenure_days || 0);
-      if (tTotal <= 0) {
-        next.tenure = "Enter a tenure";
-      }
-      if (!form.start_date) {
-        next.start_date = "Start Date is required.";
-      }
-      if (form.start_date && form.maturity_date && form.maturity_date <= form.start_date) {
+      if (!form.maturity_date) {
+        next.maturity_date = "Maturity Date is required.";
+      } else if (form.start_date && form.maturity_date <= form.start_date) {
         next.maturity_date = "Maturity date must be after start date.";
       }
     }
@@ -387,9 +383,18 @@ export default function InvestmentModal({
       // FD fields
       fd_number: isFD ? form.fd_number.trim() || null : null,
       principal_amount: isFD ? toNumOrNull(form.principal_amount) : null,
-      tenure_years: isFD ? Number(form.tenure_years || 0) : null,
-      tenure_months: isFD ? Number(form.tenure_months || 0) : null,
-      tenure_days: isFD ? Number(form.tenure_days || 0) : null,
+      tenure_years:
+        isFD && Number(form.tenure_years || 0) + Number(form.tenure_months || 0) + Number(form.tenure_days || 0) > 0
+          ? Number(form.tenure_years || 0)
+          : null,
+      tenure_months:
+        isFD && Number(form.tenure_years || 0) + Number(form.tenure_months || 0) + Number(form.tenure_days || 0) > 0
+          ? Number(form.tenure_months || 0)
+          : null,
+      tenure_days:
+        isFD && Number(form.tenure_years || 0) + Number(form.tenure_months || 0) + Number(form.tenure_days || 0) > 0
+          ? Number(form.tenure_days || 0)
+          : null,
       compounding_frequency: isFD ? form.compounding_frequency : null,
       maturity_amount: isFD
         ? form.maturity_amount_is_manual
@@ -435,11 +440,11 @@ export default function InvestmentModal({
             fees: 0,
             notes: form.sip_status === "none" ? "Initial lump sum" : "Total invested at setup",
           });
-        } else if (isFD && Number(form.principal_amount) > 0) {
+        } else if (isFD && form.start_date && Number(form.principal_amount) > 0) {
           await api.createTransaction({
             investment_id: saved.id,
             type: "deposit",
-            date: form.start_date || todayISO(),
+            date: form.start_date,
             amount: Number(form.principal_amount),
             fees: 0,
             notes: `FD deposit @ ${form.interest_rate}%`,
@@ -880,7 +885,7 @@ export default function InvestmentModal({
                   )}
                 </div>
                 <div className="form-group full">
-                  <label className="form-label">Tenure *</label>
+                  <label className="form-label">Tenure (optional)</label>
                   <div className="tenure-grid">
                     <div>
                       <label className="text-muted" style={{ fontSize: "0.74rem", display: "block", marginBottom: "0.2rem" }} htmlFor="fd-tenure-years">
@@ -945,7 +950,7 @@ export default function InvestmentModal({
                   )}
                 </div>
                 <div className="form-group">
-                  <label className="form-label">Start Date *</label>
+                  <label className="form-label">Start Date (optional)</label>
                   <input
                     className="input"
                     type="date"
@@ -955,8 +960,32 @@ export default function InvestmentModal({
                       handleChange("start_date", e.target.value);
                     }}
                   />
-                  {errors.start_date && (
-                    <span className="form-error">{errors.start_date}</span>
+                  <span className="text-muted" style={{ fontSize: "0.75rem", marginTop: "0.2rem", display: "block" }}>
+                    Add it to see accrued interest and tenure.
+                  </span>
+                  {!form.start_date && fdCalc?.estimatedStartDate && (
+                    <div
+                      style={{
+                        marginTop: "0.35rem",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "0.5rem",
+                        flexWrap: "wrap",
+                        fontSize: "0.78rem",
+                      }}
+                    >
+                      <span style={{ color: "var(--primary)", fontWeight: 600 }}>
+                        Estimated start date: {formatDate(fdCalc.estimatedStartDate)}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ padding: "0.15rem 0.5rem", fontSize: "0.75rem" }}
+                        onClick={() => handleChange("start_date", fdCalc.estimatedStartDate)}
+                      >
+                        Use date
+                      </button>
+                    </div>
                   )}
                 </div>
                 <div className="form-group">
@@ -974,8 +1003,9 @@ export default function InvestmentModal({
                   </select>
                 </div>
                 <div className="form-group">
-                  <label className="form-label">Maturity Date</label>
+                  <label className="form-label">Maturity Date *</label>
                   <input
+                    id="fd-maturity-date"
                     className="input"
                     type="date"
                     value={form.maturity_date}
@@ -994,7 +1024,7 @@ export default function InvestmentModal({
                 </div>
 
                 {/* FD Result Card */}
-                {fdCalc?.maturityAmount !== null && (
+                {(fdCalc?.maturityAmount !== null || Number(form.principal_amount) > 0 || form.maturity_date) && (
                   <div
                     className="form-group full"
                     style={{
@@ -1006,11 +1036,16 @@ export default function InvestmentModal({
                       gap: "0.75rem",
                     }}
                   >
+                    {fdCalc?.maturityAmount === null && !form.maturity_amount_is_manual && (
+                      <div className="text-muted" style={{ fontSize: "0.82rem" }}>
+                        Enter a start date or tenure to calculate the maturity amount.
+                      </div>
+                    )}
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "0.75rem" }}>
                       <div>
                         <div className="text-muted" style={{ fontSize: "0.75rem" }}>Maturity Date</div>
-                        <div style={{ fontWeight: 700 }}>{formatDate(form.maturity_date || fdCalc.maturityDate)}</div>
-                        {fdCalc.totalDays > 0 && (
+                        <div style={{ fontWeight: 700 }}>{formatDate(form.maturity_date || fdCalc?.maturityDate)}</div>
+                        {fdCalc?.totalDays > 0 && (
                           <div className="text-muted" style={{ fontSize: "0.72rem" }}>
                             {fdCalc.totalDays} days
                           </div>
@@ -1021,30 +1056,37 @@ export default function InvestmentModal({
                           Maturity Amount {form.maturity_amount_is_manual && <span className="badge badge-neutral">Manually set</span>}
                         </div>
                         <div className="tabular-nums" style={{ fontWeight: 800, fontSize: "1.1rem" }}>
-                          {formatINR(
-                            form.maturity_amount_is_manual && form.maturity_amount !== ""
-                              ? Number(form.maturity_amount)
-                              : fdCalc.maturityAmount
-                          )}
+                          {form.maturity_amount_is_manual && form.maturity_amount !== ""
+                            ? formatINR(Number(form.maturity_amount))
+                            : fdCalc?.maturityAmount !== null
+                            ? formatINR(fdCalc.maturityAmount)
+                            : "—"}
                         </div>
                       </div>
                       <div>
                         <div className="text-muted" style={{ fontSize: "0.75rem" }}>Interest Earned</div>
                         <div className="text-gain tabular-nums" style={{ fontWeight: 700 }}>
-                          {formatSignedINR(
-                            form.maturity_amount_is_manual && form.maturity_amount !== ""
-                              ? Number(form.maturity_amount) - Number(form.principal_amount || 0)
-                              : fdCalc.interestEarned
-                          )}
+                          {form.maturity_amount_is_manual && form.maturity_amount !== ""
+                            ? formatSignedINR(Number(form.maturity_amount) - Number(form.principal_amount || 0))
+                            : fdCalc?.interestEarned !== null
+                            ? formatSignedINR(fdCalc.interestEarned)
+                            : "—"}
                         </div>
                       </div>
                       <div>
                         <div className="text-muted" style={{ fontSize: "0.75rem" }}>Effective Annual Yield</div>
                         <div className="tabular-nums" style={{ fontWeight: 700 }}>
-                          {fdCalc.effectiveYield !== null ? `${fdCalc.effectiveYield}%` : "—"}
+                          {fdCalc?.effectiveYield !== null && fdCalc?.effectiveYield !== undefined
+                            ? `${fdCalc.effectiveYield}%`
+                            : "—"}
                         </div>
                       </div>
                     </div>
+                    {!form.start_date && (
+                      <div className="text-muted" style={{ fontSize: "0.78rem" }}>
+                        Add a start date to see accrued interest.
+                      </div>
+                    )}
 
                     <div
                       style={{
@@ -1065,45 +1107,47 @@ export default function InvestmentModal({
                       </span>
                     </div>
 
-                    <div>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => setShowFormula((s) => !s)}
-                        style={{ paddingLeft: 0, fontSize: "0.82rem" }}
-                      >
-                        {showFormula ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                        How is this calculated?
-                      </button>
-                      {showFormula && (
-                        <div
-                          className="tabular-nums"
-                          style={{
-                            marginTop: "0.45rem",
-                            padding: "0.65rem 0.8rem",
-                            borderRadius: "var(--radius-sm)",
-                            background: "var(--surface)",
-                            border: "1px solid var(--border)",
-                            fontSize: "0.8rem",
-                            color: "var(--text-muted)",
-                            lineHeight: 1.5,
-                          }}
+                    {fdCalc?.maturityAmount !== null && (
+                      <div>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setShowFormula((s) => !s)}
+                          style={{ paddingLeft: 0, fontSize: "0.82rem" }}
                         >
-                          {form.compounding_frequency === "simple" ? (
-                            <div>
-                              FD = {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)} × {fdCalc.yearsT?.toFixed(4)}) = <strong>{formatINR(fdCalc.maturityAmount)}</strong>
+                          {showFormula ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                          How is this calculated?
+                        </button>
+                        {showFormula && (
+                          <div
+                            className="tabular-nums"
+                            style={{
+                              marginTop: "0.45rem",
+                              padding: "0.65rem 0.8rem",
+                              borderRadius: "var(--radius-sm)",
+                              background: "var(--surface)",
+                              border: "1px solid var(--border)",
+                              fontSize: "0.8rem",
+                              color: "var(--text-muted)",
+                              lineHeight: 1.5,
+                            }}
+                          >
+                            {form.compounding_frequency === "simple" ? (
+                              <div>
+                                FD = {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)} × {fdCalc.yearsT?.toFixed(4)}) = <strong>{formatINR(fdCalc.maturityAmount)}</strong>
+                              </div>
+                            ) : (
+                              <div>
+                                FD = {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)}/{fdCalc.n})^({fdCalc.n} × {fdCalc.yearsT?.toFixed(4)}) = <strong>{formatINR(fdCalc.maturityAmount)}</strong>
+                              </div>
+                            )}
+                            <div style={{ fontSize: "0.75rem", marginTop: "0.2rem" }}>
+                              T = {fdCalc.totalDays ? `${fdCalc.totalDays} days ÷ 365` : "Years + Months/12 + Days/365"} = {fdCalc.yearsT?.toFixed(4)} years
                             </div>
-                          ) : (
-                            <div>
-                              FD = {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)}/{fdCalc.n})^({fdCalc.n} × {fdCalc.yearsT?.toFixed(4)}) = <strong>{formatINR(fdCalc.maturityAmount)}</strong>
-                            </div>
-                          )}
-                          <div style={{ fontSize: "0.75rem", marginTop: "0.2rem" }}>
-                            T = {fdCalc.totalDays ? `${fdCalc.totalDays} days ÷ 365` : "Years + Months/12 + Days/365"} = {fdCalc.yearsT?.toFixed(4)} years
                           </div>
-                        </div>
-                      )}
-                    </div>
+                        )}
+                      </div>
+                    )}
 
                     <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
                       <label style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", fontSize: "0.85rem", cursor: "pointer" }}>

@@ -443,7 +443,7 @@ def commit_import_job(
         elif cat == "fd":
             p_amt = ext.get("principal_amount")
             rate = ext.get("interest_rate")
-            s_date = _to_date_obj(ext.get("start_date")) or date.today()
+            s_date = _to_date_obj(ext.get("start_date"))
             m_date = _to_date_obj(ext.get("maturity_date"))
             comp = ext.get("compounding_frequency") or "quarterly"
             t_val = ext.get("tenure_value")

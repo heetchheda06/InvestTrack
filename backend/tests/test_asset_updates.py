@@ -346,20 +346,17 @@ def test_fd_tenure_ymd_and_worked_examples(client_and_db):
     y_n, m_n, d_n, adjusted = normalize_tenure(0, 14, 0)
     assert (y_n, m_n, d_n, adjusted) == (1, 2, 0, True)
 
-    all_zero = client.post(
+    missing_mat = client.post(
         "/api/investments",
         json={
-            "name": "Zero Tenure FD",
+            "name": "Missing Maturity FD",
             "asset_type": "fd",
             "principal_amount": 100000,
             "interest_rate": 7.0,
-            "tenure_years": 0,
-            "tenure_months": 0,
-            "tenure_days": 0,
             "start_date": "2026-01-01",
         },
     )
-    assert all_zero.status_code == 422
+    assert missing_mat.status_code == 422
 
     bad_dates = client.post(
         "/api/investments",
@@ -425,3 +422,53 @@ def test_fd_tenure_ymd_and_worked_examples(client_and_db):
         compounding_frequency="simple",
     )
     assert m4 == 103471.23
+
+
+def test_fd_optional_start_date_and_required_maturity_date(client_and_db):
+    client, _ = client_and_db
+    soon_mat = (date.today() + timedelta(days=20)).isoformat()
+
+    # Case 3: Only Principal, Rate, and Maturity Date (no Start Date, no Tenure)
+    res = client.post(
+        "/api/investments",
+        json={
+            "name": "No Start Date FD",
+            "asset_type": "fd",
+            "principal_amount": 150000,
+            "interest_rate": 7.0,
+            "maturity_date": soon_mat,
+            "compounding_frequency": "quarterly",
+        },
+    )
+    assert res.status_code == 201
+    data = res.json()
+    assert data["start_date"] is None
+    assert data["metrics"]["current_value"] == 150000.0
+    assert data["metrics"]["xirr"] is None
+
+    # Maturity alert still fires without a start date
+    alerts_resp = client.get("/api/alerts")
+    assert alerts_resp.status_code == 200
+    assert any(a["investment_id"] == data["id"] for a in alerts_resp.json()["alerts"])
+
+    # Case 2: Maturity Date + Tenure entered, no Start Date -> calculates maturity amount from tenure, keeps principal as current value
+    res2 = client.post(
+        "/api/investments",
+        json={
+            "name": "Tenure Without Start FD",
+            "asset_type": "fd",
+            "principal_amount": 200000,
+            "interest_rate": 7.0,
+            "tenure_years": 1,
+            "tenure_months": 0,
+            "tenure_days": 0,
+            "maturity_date": (date.today() + timedelta(days=200)).isoformat(),
+            "compounding_frequency": "quarterly",
+        },
+    )
+    assert res2.status_code == 201
+    d2 = res2.json()
+    assert d2["start_date"] is None
+    assert d2["metrics"]["fd_maturity_amount"] == 214371.81
+    assert d2["metrics"]["current_value"] == 200000.0
+    assert d2["metrics"]["xirr"] is None

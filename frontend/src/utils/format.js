@@ -201,6 +201,20 @@ export function addTenureToDate(startIso, years = 0, months = 0, days = 0) {
   return utcMsToISO(partsToUTCms(anchor) + d * 86400000);
 }
 
+export function subtractTenureFromDate(endIso, years = 0, months = 0, days = 0) {
+  const e = parseISOParts(endIso);
+  if (!e) return "";
+  const y = Math.max(0, Math.floor(Number(years) || 0));
+  const m = Math.max(0, Math.floor(Number(months) || 0));
+  const d = Math.max(0, Math.floor(Number(days) || 0));
+  if (y + m + d <= 0) return "";
+  const beforeDaysIso = utcMsToISO(partsToUTCms(e) - d * 86400000);
+  const beforeDaysParts = parseISOParts(beforeDaysIso);
+  if (!beforeDaysParts) return "";
+  const result = addMonthsParts(beforeDaysParts, -(y * 12 + m));
+  return `${result.y}-${pad2(result.m)}-${pad2(result.d)}`;
+}
+
 export function diffDatesToTenure(startIso, endIso) {
   const s = parseISOParts(startIso);
   const e = parseISOParts(endIso);
@@ -295,11 +309,16 @@ export function computeFdMaturityClient({
   const effectiveMatDate = maturityDate || calculatedMatDate;
   const totalDays =
     startDate && effectiveMatDate ? daysBetweenISO(startDate, effectiveMatDate) : null;
+  const estimatedStartDate =
+    !startDate && maturityDate && y + m + d > 0
+      ? subtractTenureFromDate(maturityDate, y, m, d)
+      : "";
 
   if (!p || p <= 0) {
     return {
       maturityDate: effectiveMatDate,
       calculatedMaturityDate: calculatedMatDate,
+      estimatedStartDate,
       maturityAmount: null,
       interestEarned: null,
       effectiveYield: null,
@@ -307,18 +326,23 @@ export function computeFdMaturityClient({
       yearsT: null,
       n: 4,
       r: rPct / 100,
+      canComputeT: false,
     };
   }
 
   let t = 0;
+  let canComputeT = false;
   if (startDate && effectiveMatDate && totalDays !== null && totalDays > 0) {
     t = totalDays / 365;
+    canComputeT = true;
   } else if (y + m + d > 0) {
     t = y + m / 12 + d / 365;
+    canComputeT = true;
   } else {
     return {
       maturityDate: effectiveMatDate,
       calculatedMaturityDate: calculatedMatDate,
+      estimatedStartDate,
       maturityAmount: null,
       interestEarned: null,
       effectiveYield: null,
@@ -326,6 +350,7 @@ export function computeFdMaturityClient({
       yearsT: null,
       n: 4,
       r: rPct / 100,
+      canComputeT: false,
     };
   }
 
@@ -355,6 +380,7 @@ export function computeFdMaturityClient({
   return {
     maturityDate: effectiveMatDate,
     calculatedMaturityDate: calculatedMatDate,
+    estimatedStartDate,
     maturityAmount: roundedMat,
     interestEarned: roundedInt,
     effectiveYield: Math.round(effectiveYield * 100) / 100,
@@ -362,6 +388,7 @@ export function computeFdMaturityClient({
     yearsT: t,
     n,
     r,
+    canComputeT,
   };
 }
 

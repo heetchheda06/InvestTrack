@@ -681,7 +681,13 @@ export default function Investments() {
                               m.xirr !== null ? pnlClass(m.xirr) : "text-muted"
                             }`}
                             data-label="XIRR"
-                            title={m.xirr_is_approximate ? "Approximate XIRR (no transaction history)" : undefined}
+                            title={
+                              inv.asset_type === "fd" && !inv.start_date && m.xirr === null
+                                ? "Add a start date to calculate XIRR"
+                                : m.xirr_is_approximate
+                                ? "Approximate XIRR (no transaction history)"
+                                : undefined
+                            }
                           >
                             {m.xirr !== null
                               ? `${m.xirr_is_approximate ? "~" : ""}${formatSignedPct(m.xirr)}`

@@ -202,6 +202,8 @@ export default function InvestmentDetail() {
           <div className="kpi-sub">
             {isUnit
               ? `${m.units_held} units @ avg ${formatINR(m.average_buy_price)}`
+              : inv.asset_type === "fd" && !inv.start_date && inv.current_value === null
+              ? "Add a start date to see accrued interest"
               : `Cost basis: ${formatINR(m.cost_basis)}`}
           </div>
         </div>
@@ -222,7 +224,14 @@ export default function InvestmentDetail() {
           <div className={`kpi-value ${pnlClass(m.return_pct)}`}>
             {formatTrendPct(m.return_pct)}
           </div>
-          <div className="kpi-sub">
+          <div
+            className="kpi-sub"
+            title={
+              inv.asset_type === "fd" && !inv.start_date && m.xirr === null
+                ? "Add a start date to calculate XIRR"
+                : undefined
+            }
+          >
             XIRR: {m.xirr !== null ? `${m.xirr_is_approximate ? "~" : ""}${formatSignedPct(m.xirr)}` : "—"}
             {m.xirr_is_approximate && (
               <span className="text-muted" style={{ display: "block", fontSize: "0.72rem" }}>

@@ -326,6 +326,8 @@ def _heuristic_extract_chunk(chunk: ParsedChunk) -> ExtractionResponse:
                 if rate is None:
                     warnings.append("Missing interest rate")
                     conf = min(conf, 0.65)
+                if not start_d:
+                    warnings.append("Missing start date — add it to see accrued interest and tenure.")
                 items.append(
                     ExtractedInvestmentItem(
                         category="fd",
@@ -335,7 +337,7 @@ def _heuristic_extract_chunk(chunk: ParsedChunk) -> ExtractionResponse:
                         fd_number=fd_num,
                         principal_amount=invested,
                         interest_rate=rate,
-                        start_date=start_d or date.today().isoformat(),
+                        start_date=start_d,
                         maturity_date=mat_d,
                         maturity_amount=mat_amt,
                         compounding_frequency=comp if comp in ("quarterly", "monthly", "half_yearly", "yearly", "simple", "payout_at_maturity") else "quarterly",

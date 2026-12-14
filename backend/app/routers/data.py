@@ -476,7 +476,7 @@ async def restore_backup(
         for item in data["investments"]:
             txs_raw = item.get("transactions", [])
             inv_data = {k: v for k, v in item.items() if k != "transactions"}
-            inv_schema = InvestmentCreate(**inv_data)
+            inv_schema = InvestmentCreate(**inv_data, allow_missing_maturity_date=True)
             tx_dicts = []
             for tx_raw in txs_raw:
                 tx_schema = TransactionCreate(investment_id=1, **tx_raw)

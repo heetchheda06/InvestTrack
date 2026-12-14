@@ -511,12 +511,13 @@ def calculate_investment_metrics(
 
     if asset_type == "fd":
         p_amt = _get(investment, "principal_amount")
+        fd_start = _get(investment, "start_date")
         if not sorted_txs and p_amt is not None and float(p_amt) > 0:
             total_invested = float(p_amt)
             cost_basis = total_invested
-            start_ref = _get(investment, "start_date") or ref_date
-            fd_deposit_lots = [(start_ref, total_invested)]
-            cash_flows.append((start_ref, -total_invested))
+            if fd_start is not None:
+                fd_deposit_lots = [(fd_start, total_invested)]
+                cash_flows.append((fd_start, -total_invested))
 
         principal_for_mat = float(p_amt) if p_amt is not None else (total_invested if total_invested > 0 else cost_basis)
         calc_mat, calc_int, calc_yield, _ = calculate_fd_maturity(
@@ -566,6 +567,7 @@ def calculate_investment_metrics(
             current_value = 0.0
         else:
             mat_d = _get(investment, "maturity_date")
+            fd_start = _get(investment, "start_date")
             if (
                 mat_d is not None
                 and ref_date >= mat_d
@@ -573,11 +575,13 @@ def calculate_investment_metrics(
                 and fd_maturity_amount is not None
             ):
                 current_value = fd_maturity_amount
+            elif fd_start is None and not fd_deposit_lots:
+                # Without a start date (and no dated deposit txs), show principal without growing it
+                current_value = cost_basis
             else:
                 lots = fd_deposit_lots
                 if not lots:
-                    start_d = _get(investment, "start_date") or ref_date
-                    lots = [(start_d, cost_basis)]
+                    lots = [(fd_start or ref_date, cost_basis)]
                 current_value = calculate_fd_accrued_value(
                     lots,
                     _get(investment, "interest_rate"),
@@ -598,9 +602,12 @@ def calculate_investment_metrics(
 
     # XIRR with today's current value as final inflow
     xirr_flows = list(cash_flows)
-    if current_value > 0:
-        xirr_flows.append((ref_date, current_value))
-    xirr_val = calculate_xirr(xirr_flows, as_of_date=ref_date)
+    if asset_type == "fd" and _get(investment, "start_date") is None and not fd_deposit_lots:
+        xirr_val = None
+    else:
+        if current_value > 0:
+            xirr_flows.append((ref_date, current_value))
+        xirr_val = calculate_xirr(xirr_flows, as_of_date=ref_date)
 
     # Next LIC premium due date
     next_premium_due: Optional[date] = None

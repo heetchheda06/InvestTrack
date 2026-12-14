@@ -3,6 +3,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .calculations import calculate_fd_maturity_date
+
 AssetType = Literal[
     "stock_etf",
     "mutual_fund",
@@ -84,6 +86,7 @@ class InvestmentBase(BaseModel):
     tds_note: Optional[str] = Field(default=None, max_length=500)
     status: InvestmentStatus = "active"
     notes: Optional[str] = Field(default=None, max_length=2000)
+    allow_missing_maturity_date: bool = Field(default=False, exclude=True)
 
     @model_validator(mode="after")
     def validate_dates(self) -> "InvestmentBase":
@@ -95,11 +98,19 @@ class InvestmentBase(BaseModel):
                 raise ValueError("Maturity date must be after start date.")
             if self.maturity_date < self.start_date:
                 raise ValueError("Maturity date cannot be earlier than start date.")
-        if self.asset_type == "fd":
-            y, m, d = self.tenure_years, self.tenure_months, self.tenure_days
-            if y is not None or m is not None or d is not None:
-                if (y or 0) + (m or 0) + (d or 0) <= 0:
-                    raise ValueError("Enter a tenure greater than 0.")
+        if self.asset_type == "fd" and not self.maturity_date:
+            computed_mat = calculate_fd_maturity_date(
+                self.start_date,
+                tenure_value=self.tenure_value,
+                tenure_unit=self.tenure_unit,
+                tenure_years=self.tenure_years,
+                tenure_months=self.tenure_months,
+                tenure_days=self.tenure_days,
+            )
+            if computed_mat is not None:
+                self.maturity_date = computed_mat
+            elif not self.allow_missing_maturity_date:
+                raise ValueError("Maturity Date is required.")
         if self.sip_start_date and self.sip_end_date and self.sip_end_date < self.sip_start_date:
             raise ValueError("SIP end date cannot be earlier than SIP start date.")
         if self.asset_type == "mutual_fund" and self.sip_status == "active":
@@ -163,11 +174,6 @@ class InvestmentUpdate(BaseModel):
                 raise ValueError("Maturity date must be after start date.")
             if self.maturity_date < self.start_date:
                 raise ValueError("Maturity date cannot be earlier than start date.")
-        if self.asset_type == "fd":
-            y, m, d = self.tenure_years, self.tenure_months, self.tenure_days
-            if y is not None or m is not None or d is not None:
-                if (y or 0) + (m or 0) + (d or 0) <= 0:
-                    raise ValueError("Enter a tenure greater than 0.")
         if self.sip_start_date and self.sip_end_date and self.sip_end_date < self.sip_start_date:
             raise ValueError("SIP end date cannot be earlier than SIP start date.")
         return self
