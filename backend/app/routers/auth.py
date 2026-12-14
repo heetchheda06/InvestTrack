@@ -514,10 +514,14 @@ def get_auth_status(request: Request, store=Depends(get_store)):
     return {"authenticated": False, "needs_setup": False, "user": None}
 
 
+def _verify_turnstile(request: Request, token: Optional[str]) -> None:
+    verify_turnstile_token(token, _client_key(request), request=request)
+
+
 @router.post("/setup", status_code=status.HTTP_201_CREATED)
 def setup_account(payload: SetupRequest, request: Request, store=Depends(get_store)):
     validate_bot_filters(payload.website, payload.form_started_at)
-    verify_turnstile_token(payload.turnstile_token, _client_key(request))
+    _verify_turnstile(request, payload.turnstile_token)
     if store.count_users() > 0:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -546,7 +550,7 @@ def setup_account(payload: SetupRequest, request: Request, store=Depends(get_sto
 @router.post("/step1")
 def login_step1(payload: Step1Request, request: Request, store=Depends(get_store)):
     validate_bot_filters(payload.website, payload.form_started_at)
-    verify_turnstile_token(payload.turnstile_token, _client_key(request))
+    _verify_turnstile(request, payload.turnstile_token)
     if store.count_users() == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1112,7 +1116,7 @@ def logout(
 @router.post("/forgot/request-otp")
 def request_otp(payload: ForgotOtpRequest, request: Request, store=Depends(get_store)):
     validate_bot_filters(payload.website, payload.form_started_at)
-    verify_turnstile_token(payload.turnstile_token, _client_key(request))
+    _verify_turnstile(request, payload.turnstile_token)
     ip_key = f"otp_req:{_client_key(request)}"
     if not store.check_and_record_rate_limit(ip_key, max_calls=10, window_seconds=300):
         raise HTTPException(
@@ -1140,7 +1144,7 @@ def forgot_verify_identity(
     request: Request,
     store=Depends(get_store),
 ):
-    verify_turnstile_token(payload.turnstile_token, _client_key(request))
+    _verify_turnstile(request, payload.turnstile_token)
     key = _client_key(request)
     _check_lockout(store, "otp", key)
 
@@ -1165,7 +1169,7 @@ def forgot_verify_identity(
 def reset_password(
     payload: ResetPasswordRequest, request: Request, store=Depends(get_store)
 ):
-    verify_turnstile_token(payload.turnstile_token, _client_key(request))
+    _verify_turnstile(request, payload.turnstile_token)
     key = _client_key(request)
     _check_lockout(store, "otp", key)
 
@@ -1197,7 +1201,7 @@ def reset_password(
 def reset_pin(
     payload: ResetPinRequest, request: Request, store=Depends(get_store)
 ):
-    verify_turnstile_token(payload.turnstile_token, _client_key(request))
+    _verify_turnstile(request, payload.turnstile_token)
     key = _client_key(request)
     _check_lockout(store, "otp", key)
 

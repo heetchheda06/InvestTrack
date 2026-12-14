@@ -53,12 +53,13 @@ def auth_client(tmp_path, monkeypatch):
     app.dependency_overrides.clear()
 
 
-def test_turnstile_success_failure_missing_replay_unreachable_and_prod(auth_client, monkeypatch):
+def test_turnstile_success_failure_missing_replay_unreachable_and_prod(auth_client, monkeypatch, caplog):
     client = auth_client
     client.post("/api/auth/logout")
-    monkeypatch.setenv("TURNSTILE_SECRET_KEY", "1x0000000000000000000000000000000AA")
+    secret_val = "1x0000000000000000000000000000000AA"
+    monkeypatch.setenv("TURNSTILE_SECRET_KEY", secret_val)
 
-    # 1. Missing token -> 400
+    # 1. Missing token on /step1 and /forgot/request-otp -> 400
     r_missing = client.post(
         "/api/auth/step1",
         json={"identifier": "alexjoseph", "password": "StrongPassword!123"},
@@ -66,16 +67,30 @@ def test_turnstile_success_failure_missing_replay_unreachable_and_prod(auth_clie
     assert r_missing.status_code == 400
     assert r_missing.json()["detail"] == "Verification failed, please try again"
 
-    # 2. Failure (success=False) -> 403 + logs error-codes (never secret/token)
-    with patch("app.security.httpx.post") as mock_post:
-        mock_post.return_value.status_code = 200
-        mock_post.return_value.json.return_value = {"success": False, "error-codes": ["invalid-input-response"]}
-        r_fail = client.post(
-            "/api/auth/step1",
-            json={"identifier": "alexjoseph", "password": "StrongPassword!123", "turnstile_token": "tok-fail"},
-        )
-        assert r_fail.status_code == 403
-        assert r_fail.json()["detail"] == "Verification failed, please try again"
+    r_otp_missing = client.post(
+        "/api/auth/forgot/request-otp",
+        json={"identifier": "alexjoseph", "purpose": "reset_password"},
+    )
+    assert r_otp_missing.status_code == 400
+    assert r_otp_missing.json()["detail"] == "Verification failed, please try again"
+
+    # 2. Failure (success=False) -> 403 + logs error-codes, request_id, route (never secret/token)
+    with caplog.at_level("WARNING", logger="investtrack.security"):
+        with patch("app.security.httpx.post") as mock_post:
+            mock_post.return_value.status_code = 200
+            mock_post.return_value.json.return_value = {"success": False, "error-codes": ["invalid-input-response"]}
+            r_fail = client.post(
+                "/api/auth/step1",
+                json={"identifier": "alexjoseph", "password": "StrongPassword!123", "turnstile_token": "tok-fail-secret"},
+            )
+            assert r_fail.status_code == 403
+            assert r_fail.json()["detail"] == "Verification failed, please try again"
+    log_text = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "invalid-input-response" in log_text
+    assert "/api/auth/step1" in log_text
+    assert "request_id=" in log_text
+    assert secret_val not in log_text
+    assert "tok-fail-secret" not in log_text
 
     # 2b. Hostname mismatch -> 403
     with patch("app.security.httpx.post") as mock_post:
@@ -132,14 +147,21 @@ def test_turnstile_success_failure_missing_replay_unreachable_and_prod(auth_clie
         assert r_replay.status_code == 403
         assert r_replay.json()["detail"] == "Verification failed, please try again"
 
-    # 5. Missing TURNSTILE_SECRET_KEY in production fails closed
+    # 5. Missing TURNSTILE_SECRET_KEY in production fails closed; ENV=development skips
     monkeypatch.delenv("TURNSTILE_SECRET_KEY", raising=False)
-    monkeypatch.setenv("INVESTTRACK_ENV", "production")
+    monkeypatch.setenv("ENV", "production")
     r_prod = client.post(
         "/api/auth/step1",
         json={"identifier": "alexjoseph", "password": "StrongPassword!123", "turnstile_token": "tok-x"},
     )
     assert r_prod.status_code == 503
+
+    monkeypatch.setenv("ENV", "development")
+    r_dev = client.post(
+        "/api/auth/step1",
+        json={"identifier": "alexjoseph", "password": "StrongPassword!123"},
+    )
+    assert r_dev.status_code == 200
 
 
 def test_brevo_smtp_test_email_and_alert_behavior(auth_client, monkeypatch):

@@ -207,10 +207,9 @@ export default function LoginFlow({
       setPassword("");
       setView("recovery_codes");
     } catch (err) {
-      setTurnstileToken("");
-      setTurnstileResetKey((k) => k + 1);
       handleApiError(err);
     } finally {
+      resetTurnstile();
       setLoading(false);
     }
   };
@@ -235,10 +234,9 @@ export default function LoginFlow({
       setConfirmPin("");
       setView(2);
     } catch (err) {
-      setTurnstileToken("");
-      setTurnstileResetKey((k) => k + 1);
       handleApiError(err);
     } finally {
+      resetTurnstile();
       setLoading(false);
     }
   };

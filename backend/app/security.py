@@ -578,22 +578,37 @@ def _is_reliable_public_ip(ip_str: Optional[str]) -> bool:
         return False
 
 
-def verify_turnstile_token(token: Optional[str], remote_ip: Optional[str] = None) -> None:
+def verify_turnstile_token(
+    token: Optional[str],
+    remote_ip: Optional[str] = None,
+    request: Optional[Request] = None,
+) -> None:
     secret = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
-    is_prod = (
-        os.getenv("INVESTTRACK_ENV", "").lower() == "production"
-        or os.getenv("REQUIRE_MONGODB", "false").lower() == "true"
-    )
-    required = is_prod or os.getenv("TURNSTILE_REQUIRED", "false").lower() == "true"
+    env_name = (os.getenv("ENV") or os.getenv("INVESTTRACK_ENV") or "").strip().lower()
+    is_dev = env_name == "development"
+    is_prod = env_name == "production" or os.getenv("REQUIRE_MONGODB", "false").lower() == "true"
+    required = (not is_dev) and (is_prod or os.getenv("TURNSTILE_REQUIRED", "false").lower() == "true")
+    req_id = getattr(getattr(request, "state", None), "request_id", None) or "-"
+    route_path = getattr(getattr(request, "url", None), "path", None) or "-"
+
     if not secret:
         if required:
-            logger.error("TURNSTILE_SECRET_KEY is missing in production; refusing request.")
+            logger.error(
+                "TURNSTILE_SECRET_KEY is missing in production [request_id=%s route=%s]; refusing request.",
+                req_id,
+                route_path,
+            )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Verification failed, please try again",
             )
         return
     if not token or not token.strip():
+        logger.warning(
+            "Turnstile siteverify failed: error-codes=['missing-input-response'] [request_id=%s route=%s]",
+            req_id,
+            route_path,
+        )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Verification failed, please try again",
@@ -605,7 +620,11 @@ def verify_turnstile_token(token: Optional[str], remote_ip: Optional[str] = None
         _USED_TURNSTILE_TOKENS.pop(k, None)
     tok_hash = hash_token(tok)
     if tok_hash in _USED_TURNSTILE_TOKENS:
-        logger.warning("Turnstile token replay rejected.")
+        logger.warning(
+            "Turnstile siteverify failed: error-codes=['timeout-or-duplicate'] [request_id=%s route=%s]",
+            req_id,
+            route_path,
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Verification failed, please try again",
@@ -622,14 +641,24 @@ def verify_turnstile_token(token: Optional[str], remote_ip: Optional[str] = None
         )
         data = resp.json() if resp.status_code == 200 else {}
     except Exception as exc:
-        logger.warning("Turnstile verification request failed: %s", type(exc).__name__)
+        logger.warning(
+            "Turnstile verification request failed: %s [request_id=%s route=%s]",
+            type(exc).__name__,
+            req_id,
+            route_path,
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Verification failed, please try again",
         )
     if not data.get("success"):
-        error_codes = data.get("error-codes") or []
-        logger.warning("Turnstile siteverify failed: error-codes=%s", error_codes)
+        error_codes = data.get("error-codes") or ["verification-failed"]
+        logger.warning(
+            "Turnstile siteverify failed: error-codes=%s [request_id=%s route=%s]",
+            error_codes,
+            req_id,
+            route_path,
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Verification failed, please try again",
@@ -646,7 +675,12 @@ def verify_turnstile_token(token: Optional[str], remote_ip: Optional[str] = None
         if secret.startswith("1x00000000000000000000"):
             allowed_hosts.add("example.com")
         if returned_host not in allowed_hosts:
-            logger.warning("Turnstile hostname mismatch: hostname=%s", returned_host)
+            logger.warning(
+                "Turnstile hostname mismatch: hostname=%s [request_id=%s route=%s]",
+                returned_host,
+                req_id,
+                route_path,
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Verification failed, please try again",

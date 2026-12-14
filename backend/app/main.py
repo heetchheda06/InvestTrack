@@ -271,6 +271,7 @@ def _internal_error_response(request: Request, exc: Exception, request_id: Optio
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     request_id = uuid.uuid4().hex[:12]
+    request.state.request_id = request_id
     content_length = request.headers.get("content-length")
     if content_length and content_length.isdigit():
         max_len = 25 * 1024 * 1024 if "/smart-import/" in request.url.path or "/restore" in request.url.path else 2 * 1024 * 1024

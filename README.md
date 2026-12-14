@@ -270,8 +270,10 @@ MONGODB_URI="mongodb+srv://..." python scripts/migrate_sqlite_to_mongo.py
 1. In the **Cloudflare Dashboard → Turnstile**, create a widget in **Managed** mode (pre-clearance **Off**).
 2. Add allowed hostnames: `investtrack-3a015.web.app` and `localhost`.
 3. Set `VITE_TURNSTILE_SITE_KEY` in `frontend/.env` (public site key) and `TURNSTILE_SECRET_KEY` in **Render Environment** (or `backend/.env` locally — never commit `.env`).
-4. **Important (Build-Time Variable):** `VITE_TURNSTILE_SITE_KEY` is embedded by Vite at **build time**. Whenever you add or change `VITE_TURNSTILE_SITE_KEY`, you **must rebuild and redeploy** the frontend (`cd frontend && npm run build && firebase deploy --only hosting`).
-5. For local development and automated tests without hitting live Turnstile, Cloudflare's dummy test keys (`1x00000000000000000000AA` / `1x0000000000000000000000000000000AA`) work with the same env variables.
+4. **Important (Build-Time Variable):** `VITE_TURNSTILE_SITE_KEY` is embedded by Vite at **build time**. Whenever you add or change `VITE_TURNSTILE_SITE_KEY` in `frontend/.env`, you **must rebuild and redeploy** the frontend (`cd frontend && npm run build && firebase deploy --only hosting`).
+5. **Allowed Hostnames:** `investtrack-3a015.web.app` and `localhost` (plus `investtrack-3a015.firebaseapp.com` and `127.0.0.1`).
+6. **Checking Logs:** On verification failure, the backend logs `Turnstile siteverify failed: error-codes=[...] [request_id=... route=...]` in Render **Logs** (never the secret or token). Common codes: `missing-input-response`, `invalid-input-secret`, `invalid-input-response`, `timeout-or-duplicate`.
+7. For local development and automated tests without hitting live Turnstile, Cloudflare's dummy test keys (`1x00000000000000000000AA` / `1x0000000000000000000000000000000AA`) work with the same env variables (`ENV=development` skips Turnstile when `TURNSTILE_SECRET_KEY` is unset).
 
 ### Brevo SMTP Email Alerts (Free Tier)
 1. In **Brevo → SMTP & API → SMTP**, generate an SMTP key and verify your sender email address (`SMTP_FROM`).
