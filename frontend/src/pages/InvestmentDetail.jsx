@@ -330,6 +330,14 @@ export default function InvestmentDetail() {
                 </strong>
               </div>
             )}
+            {inv.fd_calc_method && (
+              <div>
+                <span className="text-muted">Method:</span>{" "}
+                <strong style={{ textTransform: "capitalize" }}>
+                  {inv.fd_calc_method.replace(/_/g, " ")}
+                </strong>
+              </div>
+            )}
             {m.fd_maturity_amount !== null && (
               <div>
                 <span className="text-muted">Maturity Amount:</span>{" "}

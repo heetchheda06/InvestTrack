@@ -374,7 +374,7 @@ def test_fd_tenure_ymd_and_worked_examples(client_and_db):
     )
     assert bad_dates.status_code == 422
 
-    # 4. Four worked examples (to the rupee)
+    # 4. Standard formula worked examples (to the rupee)
     # Example 1: P ₹2,00,000, R 7%, T = 1 year, quarterly (n = 4) -> ₹2,14,371.81, interest ₹14,371.81
     m1, i1, _, _ = calculate_fd_maturity(
         principal=200000,
@@ -384,6 +384,7 @@ def test_fd_tenure_ymd_and_worked_examples(client_and_db):
         tenure_days=0,
         start_date=date(2025, 1, 1),
         compounding_frequency="quarterly",
+        fd_calc_method="standard",
     )
     assert m1 == 214371.81
     assert i1 == 14371.81
@@ -396,6 +397,7 @@ def test_fd_tenure_ymd_and_worked_examples(client_and_db):
         tenure_months=6,
         tenure_days=0,
         compounding_frequency="quarterly",
+        fd_calc_method="standard",
     )
     assert m2 == 110154.78
 
@@ -408,6 +410,7 @@ def test_fd_tenure_ymd_and_worked_examples(client_and_db):
         tenure_days=0,
         start_date=date(2025, 1, 1),
         compounding_frequency="monthly",
+        fd_calc_method="standard",
     )
     assert m3 == 57776.77
 
@@ -469,6 +472,128 @@ def test_fd_optional_start_date_and_required_maturity_date(client_and_db):
     assert res2.status_code == 201
     d2 = res2.json()
     assert d2["start_date"] is None
-    assert d2["metrics"]["fd_maturity_amount"] == 214371.81
+    assert d2["metrics"]["fd_maturity_amount"] == 214372.0
     assert d2["metrics"]["current_value"] == 200000.0
     assert d2["metrics"]["xirr"] is None
+
+
+def test_fd_bank_style_calculations(client_and_db):
+    client, _ = client_and_db
+
+    # 1. Real bank receipt: P=40423, R=6.60%, quarterly, 12M 11D -> unrounded 43243.52, shown 43244
+    raw_val, _, _, _ = calculate_fd_maturity(
+        principal=40423,
+        interest_rate=6.60,
+        tenure_years=1,
+        tenure_months=0,
+        tenure_days=11,
+        start_date=date(2025, 11, 3),
+        compounding_frequency="quarterly",
+        fd_calc_method="bank_style",
+        rounding_mode="none",
+    )
+    assert raw_val == 43243.52
+
+    nearest_val, _, _, _ = calculate_fd_maturity(
+        principal=40423,
+        interest_rate=6.60,
+        tenure_years=1,
+        tenure_months=0,
+        tenure_days=11,
+        start_date=date(2025, 11, 3),
+        compounding_frequency="quarterly",
+        fd_calc_method="bank_style",
+        rounding_mode="nearest",
+    )
+    assert nearest_val == 43244.0
+
+    floor_val, _, _, _ = calculate_fd_maturity(
+        principal=40423,
+        interest_rate=6.60,
+        tenure_years=1,
+        tenure_months=0,
+        tenure_days=11,
+        start_date=date(2025, 11, 3),
+        compounding_frequency="quarterly",
+        fd_calc_method="bank_style",
+        rounding_mode="floor",
+    )
+    assert floor_val == 43243.0
+
+    # 2. P=2,00,000, R=7%, quarterly, exactly 12 months -> ₹2,14,372
+    m_12m, _, _, _ = calculate_fd_maturity(
+        principal=200000,
+        interest_rate=7.0,
+        tenure_years=1,
+        tenure_months=0,
+        tenure_days=0,
+        start_date=date(2025, 1, 1),
+        compounding_frequency="quarterly",
+        fd_calc_method="bank_style",
+    )
+    assert m_12m == 214372.0
+
+    # 3. Less than one period (60 days, quarterly) -> simple interest only
+    m_60d, _, _, _ = calculate_fd_maturity(
+        principal=100000,
+        interest_rate=7.0,
+        tenure_years=0,
+        tenure_months=0,
+        tenure_days=60,
+        start_date=date(2025, 1, 1),
+        compounding_frequency="quarterly",
+        fd_calc_method="bank_style",
+        rounding_mode="none",
+    )
+    assert m_60d == round(100000 * (1 + 0.07 * 60 / 365), 2)
+
+    # 4. 2 quarters (6M 0D) and 6M 15D
+    m_6m, _, _, _ = calculate_fd_maturity(
+        principal=100000, interest_rate=7.0, tenure_months=6, tenure_days=0,
+        start_date=date(2025, 1, 1), compounding_frequency="quarterly", fd_calc_method="bank_style", rounding_mode="none",
+    )
+    assert m_6m == round(100000 * ((1 + 0.07 / 4) ** 2), 2)
+
+    m_6m15d, _, _, _ = calculate_fd_maturity(
+        principal=100000, interest_rate=7.0, tenure_months=6, tenure_days=15,
+        start_date=date(2025, 1, 1), compounding_frequency="quarterly", fd_calc_method="bank_style", rounding_mode="none",
+    )
+    assert m_6m15d == round((100000 * ((1 + 0.07 / 4) ** 2)) * (1 + 0.07 * 15 / 365), 2)
+
+    # 5. Monthly, half-yearly, yearly with leftover days
+    for comp, n, pm in [("monthly", 12, 1), ("half_yearly", 2, 6), ("yearly", 1, 12)]:
+        res_v, _, _, _ = calculate_fd_maturity(
+            principal=100000, interest_rate=7.2, tenure_years=1, tenure_months=1, tenure_days=5,
+            start_date=date(2025, 1, 1), compounding_frequency=comp, fd_calc_method="bank_style", rounding_mode="none",
+        )
+        assert res_v > 107200.0
+
+    # 6. Month-end start (31 Jan + 4 months -> 1 quarter + 1 month leftover days)
+    m_monthend, _, _, mat_me = calculate_fd_maturity(
+        principal=100000, interest_rate=7.0, tenure_months=4, tenure_days=0,
+        start_date=date(2025, 1, 31), compounding_frequency="quarterly", fd_calc_method="bank_style", rounding_mode="none",
+    )
+    assert mat_me == date(2025, 5, 31)
+    # 1 quarter (31 Jan -> 30 Apr), then 31 days (30 Apr -> 31 May)
+    expected_me = round((100000 * (1 + 0.07 / 4)) * (1 + 0.07 * 31 / 365), 2)
+    assert m_monthend == expected_me
+
+    # 7. Manual override preserved on bank-style FD via API
+    created = client.post(
+        "/api/investments",
+        json={
+            "name": "Bank Override FD",
+            "asset_type": "fd",
+            "principal_amount": 40423,
+            "interest_rate": 6.60,
+            "tenure_years": 1,
+            "tenure_months": 0,
+            "tenure_days": 11,
+            "start_date": "2025-11-03",
+            "maturity_amount": 43250,
+            "maturity_amount_is_manual": True,
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["metrics"]["fd_maturity_amount"] == 43250.0
+    assert created.json()["fd_calc_method"] == "bank_style"

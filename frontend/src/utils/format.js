@@ -114,6 +114,23 @@ export const FD_COMPOUNDING_OPTIONS = [
   { value: "simple", label: "Simple interest" },
 ];
 
+export const FD_CALC_METHODS = [
+  { value: "bank_style", label: "Bank style (default)" },
+  { value: "standard", label: "Standard formula" },
+  { value: "simple", label: "Simple interest" },
+];
+
+export const FD_DAY_COUNT_OPTIONS = [
+  { value: "365", label: "365 (default)" },
+  { value: "actual", label: "Actual / Actual" },
+];
+
+export const FD_ROUNDING_OPTIONS = [
+  { value: "nearest", label: "Nearest rupee (default)" },
+  { value: "floor", label: "Round down" },
+  { value: "none", label: "No rounding" },
+];
+
 export const TENURE_UNITS = [
   { value: "years", label: "Years" },
   { value: "months", label: "Months" },
@@ -288,6 +305,16 @@ export function getInvestmentTenureParts(inv) {
   return { years: 0, months: 0, days: 0 };
 }
 
+function applyFdRoundingClient(val, mode = "nearest") {
+  if (mode === "floor") return Math.floor(val);
+  if (mode === "none") return Math.round(val * 100) / 100;
+  return Math.round(val);
+}
+
+function isLeapYear(year) {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
 export function computeFdMaturityClient({
   principal,
   rate,
@@ -297,6 +324,9 @@ export function computeFdMaturityClient({
   startDate = "",
   maturityDate = "",
   compounding = "quarterly",
+  calcMethod = "bank_style",
+  dayCountBasis = "365",
+  roundingMode = null,
 }) {
   const p = Number(principal);
   const rPct = Number(rate || 0);
@@ -314,12 +344,24 @@ export function computeFdMaturityClient({
       ? subtractTenureFromDate(maturityDate, y, m, d)
       : "";
 
+  const method = compounding === "simple" ? "simple" : calcMethod || "bank_style";
+  const effRounding = roundingMode || (method === "bank_style" ? "nearest" : "none");
+
+  const startParts = parseISOParts(startDate);
+  const matParts = parseISOParts(effectiveMatDate);
+  const denom =
+    dayCountBasis === "actual" &&
+    ((matParts && isLeapYear(matParts.y)) || (startParts && isLeapYear(startParts.y)))
+      ? 366
+      : 365;
+
   if (!p || p <= 0) {
     return {
       maturityDate: effectiveMatDate,
       calculatedMaturityDate: calculatedMatDate,
       estimatedStartDate,
       maturityAmount: null,
+      rawMaturity: null,
       interestEarned: null,
       effectiveYield: null,
       totalDays,
@@ -327,23 +369,25 @@ export function computeFdMaturityClient({
       n: 4,
       r: rPct / 100,
       canComputeT: false,
+      calcMethod: method,
+      roundingMode: effRounding,
+      denom,
+      k: 0,
+      leftoverDays: 0,
+      compoundedAmount: null,
+      simpleInterestDays: 0,
     };
   }
 
-  let t = 0;
-  let canComputeT = false;
-  if (startDate && effectiveMatDate && totalDays !== null && totalDays > 0) {
-    t = totalDays / 365;
-    canComputeT = true;
-  } else if (y + m + d > 0) {
-    t = y + m / 12 + d / 365;
-    canComputeT = true;
-  } else {
+  let hasDatesT = Boolean(startDate && effectiveMatDate && totalDays !== null && totalDays > 0);
+  let hasYmdT = y + m + d > 0;
+  if (!hasDatesT && !hasYmdT) {
     return {
       maturityDate: effectiveMatDate,
       calculatedMaturityDate: calculatedMatDate,
       estimatedStartDate,
       maturityAmount: null,
+      rawMaturity: null,
       interestEarned: null,
       effectiveYield: null,
       totalDays,
@@ -351,6 +395,13 @@ export function computeFdMaturityClient({
       n: 4,
       r: rPct / 100,
       canComputeT: false,
+      calcMethod: method,
+      roundingMode: effRounding,
+      denom,
+      k: 0,
+      leftoverDays: 0,
+      compoundedAmount: null,
+      simpleInterestDays: 0,
     };
   }
 
@@ -362,33 +413,100 @@ export function computeFdMaturityClient({
     yearly: 1,
     payout_at_maturity: 4,
   };
-
-  let maturityAmount = p;
-  let effectiveYield = rPct;
+  const periodMonthsMap = {
+    quarterly: 3,
+    monthly: 1,
+    half_yearly: 6,
+    yearly: 12,
+    payout_at_maturity: 3,
+  };
   const n = nMap[compounding] || 4;
-  if (compounding === "simple") {
-    maturityAmount = p * (1 + r * t);
-    const interest = maturityAmount - p;
+  const periodM = periodMonthsMap[compounding] || 3;
+
+  if (method === "bank_style") {
+    let totalMonths = 0;
+    let extraDays = 0;
+    if (hasYmdT) {
+      totalMonths = y * 12 + m;
+      extraDays = d;
+    } else {
+      const diff = diffDatesToTenure(startDate, effectiveMatDate);
+      totalMonths = diff.years * 12 + diff.months;
+      extraDays = diff.days;
+    }
+    const k = Math.floor(totalMonths / periodM);
+    const remM = totalMonths % periodM;
+    let leftoverDays = extraDays;
+    if (remM > 0) {
+      const refStart = startDate || "2025-01-01";
+      const kEnd = addTenureToDate(refStart, 0, k * periodM, 0);
+      const remEnd = addTenureToDate(refStart, 0, totalMonths, 0);
+      const remDays = kEnd && remEnd ? daysBetweenISO(kEnd, remEnd) : remM * 30;
+      leftoverDays = (remDays || 0) + extraDays;
+    }
+    const compoundedAmount = p * Math.pow(1 + r / n, k);
+    const rawMaturity = compoundedAmount * (1 + r * (leftoverDays / denom));
+    const simpleInterestDays = rawMaturity - compoundedAmount;
+    const finalMat = applyFdRoundingClient(rawMaturity, effRounding);
+    const roundedInt = Math.round((finalMat - p) * 100) / 100;
+    const effectiveYield = r > 0 ? (Math.pow(1 + r / n, n) - 1) * 100 : 0;
+    return {
+      maturityDate: effectiveMatDate,
+      calculatedMaturityDate: calculatedMatDate,
+      estimatedStartDate,
+      maturityAmount: finalMat,
+      rawMaturity: Math.round(rawMaturity * 100) / 100,
+      interestEarned: roundedInt,
+      effectiveYield: Math.round(effectiveYield * 100) / 100,
+      totalDays,
+      yearsT: totalDays ? totalDays / denom : y + m / 12 + d / denom,
+      n,
+      r,
+      canComputeT: true,
+      calcMethod: method,
+      roundingMode: effRounding,
+      denom,
+      k,
+      leftoverDays,
+      compoundedAmount: Math.round(compoundedAmount * 100) / 100,
+      simpleInterestDays: Math.round(simpleInterestDays * 100) / 100,
+    };
+  }
+
+  const t = hasDatesT ? totalDays / denom : y + m / 12 + d / denom;
+  let rawMaturity = p;
+  let effectiveYield = rPct;
+  if (method === "simple") {
+    rawMaturity = p * (1 + r * t);
+    const interest = rawMaturity - p;
     effectiveYield = p > 0 && t > 0 ? (interest / p / t) * 100 : rPct;
   } else {
-    maturityAmount = p * Math.pow(1 + r / n, n * t);
+    rawMaturity = p * Math.pow(1 + r / n, n * t);
     effectiveYield = r > 0 ? (Math.pow(1 + r / n, n) - 1) * 100 : 0;
   }
 
-  const roundedMat = Math.round(maturityAmount * 100) / 100;
-  const roundedInt = Math.round((roundedMat - p) * 100) / 100;
+  const finalMat = applyFdRoundingClient(rawMaturity, effRounding);
+  const roundedInt = Math.round((finalMat - p) * 100) / 100;
   return {
     maturityDate: effectiveMatDate,
     calculatedMaturityDate: calculatedMatDate,
     estimatedStartDate,
-    maturityAmount: roundedMat,
+    maturityAmount: finalMat,
+    rawMaturity: Math.round(rawMaturity * 100) / 100,
     interestEarned: roundedInt,
     effectiveYield: Math.round(effectiveYield * 100) / 100,
     totalDays,
     yearsT: t,
     n,
     r,
-    canComputeT,
+    canComputeT: true,
+    calcMethod: method,
+    roundingMode: effRounding,
+    denom,
+    k: 0,
+    leftoverDays: 0,
+    compoundedAmount: null,
+    simpleInterestDays: 0,
   };
 }
 

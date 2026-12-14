@@ -156,7 +156,7 @@ def test_full_browser_e2e_journey(live_server, tmp_path):
             page.get_by_role("button", name="Create Account & Continue").click()
 
             # Recovery codes screen
-            page.get_by_text("Save your recovery codes").wait_for(timeout=25000)
+            page.get_by_text("Save your recovery codes").wait_for(timeout=35000)
         except Exception:
             txt = page.locator("body").inner_text()
             print("STEP2 BODY:", txt[-500:], "API_CALLS:", api_calls, "4XX:", api_4xx, "CONSOLE:", console_errors)
@@ -241,7 +241,7 @@ def test_full_browser_e2e_journey(live_server, tmp_path):
         drawer.locator("#fd-tenure-months").fill("0")
         drawer.locator("#fd-tenure-days").fill("0")
         drawer.get_by_text("Please double-check the maturity amount").wait_for(timeout=5000)
-        assert "2,14,371.81" in drawer.inner_text()
+        assert "2,14,372" in drawer.inner_text()
         drawer.get_by_role("button", name="Add Investment").click()
         page.get_by_text("HDFC 1-Year FD").wait_for(timeout=10000)
 

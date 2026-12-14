@@ -3,7 +3,10 @@ import { AlertTriangle, ChevronDown, ChevronUp, X } from "lucide-react";
 import { api } from "../api/client";
 import {
   ASSET_TYPES,
+  FD_CALC_METHODS,
   FD_COMPOUNDING_OPTIONS,
+  FD_DAY_COUNT_OPTIONS,
+  FD_ROUNDING_OPTIONS,
   PREMIUM_FREQUENCIES,
   SIP_STATUS_OPTIONS,
   addTenureToDate,
@@ -59,6 +62,9 @@ const EMPTY_FORM = {
   tenure_months: "0",
   tenure_days: "0",
   compounding_frequency: "quarterly",
+  fd_calc_method: "bank_style",
+  fd_day_count_basis: "365",
+  fd_rounding_mode: "nearest",
   maturity_amount: "",
   maturity_amount_is_manual: false,
   tds_note: "",
@@ -92,6 +98,7 @@ export default function InvestmentModal({
   const [matDateTouched, setMatDateTouched] = useState(false);
   const [tenureHint, setTenureHint] = useState("");
   const [showFormula, setShowFormula] = useState(false);
+  const [showAdvancedFd, setShowAdvancedFd] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -99,6 +106,7 @@ export default function InvestmentModal({
     setSubmitError("");
     setTenureHint("");
     setShowFormula(false);
+    setShowAdvancedFd(false);
     if (initial) {
       const tParts = getInvestmentTenureParts(initial);
       const calcMatFromStart =
@@ -145,6 +153,9 @@ export default function InvestmentModal({
         tenure_months: String(tParts.months),
         tenure_days: String(tParts.days),
         compounding_frequency: initial.compounding_frequency || "quarterly",
+        fd_calc_method: initial.fd_calc_method || "standard",
+        fd_day_count_basis: initial.fd_day_count_basis || "365",
+        fd_rounding_mode: initial.fd_rounding_mode || (initial.fd_calc_method === "bank_style" ? "nearest" : "none"),
         maturity_amount: initial.maturity_amount ?? "",
         maturity_amount_is_manual: Boolean(initial.maturity_amount_is_manual),
         tds_note: initial.tds_note || "",
@@ -188,6 +199,9 @@ export default function InvestmentModal({
       startDate: form.start_date,
       maturityDate: matDateTouched ? form.maturity_date : "",
       compounding: form.compounding_frequency || "quarterly",
+      calcMethod: form.fd_calc_method || "bank_style",
+      dayCountBasis: form.fd_day_count_basis || "365",
+      roundingMode: form.fd_rounding_mode || null,
     });
   }, [
     isFD,
@@ -200,6 +214,9 @@ export default function InvestmentModal({
     form.maturity_date,
     matDateTouched,
     form.compounding_frequency,
+    form.fd_calc_method,
+    form.fd_day_count_basis,
+    form.fd_rounding_mode,
   ]);
 
   useEffect(() => {
@@ -396,6 +413,9 @@ export default function InvestmentModal({
           ? Number(form.tenure_days || 0)
           : null,
       compounding_frequency: isFD ? form.compounding_frequency : null,
+      fd_calc_method: isFD ? form.fd_calc_method || "bank_style" : null,
+      fd_day_count_basis: isFD ? form.fd_day_count_basis || "365" : null,
+      fd_rounding_mode: isFD ? form.fd_rounding_mode || "nearest" : null,
       maturity_amount: isFD
         ? form.maturity_amount_is_manual
           ? toNumOrNull(form.maturity_amount)
@@ -1104,6 +1124,53 @@ export default function InvestmentModal({
                     <div
                       style={{
                         display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "0.75rem",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flex: "1 1 200px" }}>
+                        <label className="text-muted" style={{ fontSize: "0.78rem", whiteSpace: "nowrap" }} htmlFor="fd-calc-method">
+                          Calculation method
+                        </label>
+                        <select
+                          id="fd-calc-method"
+                          className="select"
+                          style={{ padding: "0.35rem 0.6rem", fontSize: "0.82rem" }}
+                          value={form.fd_calc_method}
+                          onChange={(e) => {
+                            const m = e.target.value;
+                            handleChange("fd_calc_method", m);
+                            handleChange("fd_rounding_mode", m === "bank_style" ? "nearest" : "none");
+                          }}
+                        >
+                          {FD_CALC_METHODS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {initial && form.fd_calc_method !== "bank_style" && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ fontSize: "0.78rem", color: "var(--primary)" }}
+                          onClick={() => {
+                            handleChange("fd_calc_method", "bank_style");
+                            handleChange("fd_rounding_mode", "nearest");
+                            handleChange("maturity_amount_is_manual", false);
+                          }}
+                        >
+                          Recalculate with bank style?
+                        </button>
+                      )}
+                    </div>
+
+                    <div
+                      style={{
+                        display: "flex",
                         alignItems: "flex-start",
                         gap: "0.6rem",
                         padding: "0.7rem 0.85rem",
@@ -1116,12 +1183,12 @@ export default function InvestmentModal({
                     >
                       <AlertTriangle size={16} style={{ color: "var(--warn)", flexShrink: 0, marginTop: 2 }} />
                       <span>
-                        Please double-check the maturity amount. This app may make mistakes, so verify it with your bank&apos;s FD receipt or certificate.
+                        Please double-check the maturity amount. This app may make mistakes, so verify it with your bank&apos;s FD receipt or certificate. Banks may calculate slightly differently. Use the manual override to enter your receipt&apos;s exact figure.
                       </span>
                     </div>
 
                     {fdCalc?.maturityAmount !== null && (
-                      <div>
+                      <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", alignItems: "center" }}>
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
@@ -1131,34 +1198,101 @@ export default function InvestmentModal({
                           {showFormula ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                           How is this calculated?
                         </button>
-                        {showFormula && (
-                          <div
-                            className="tabular-nums"
-                            style={{
-                              marginTop: "0.45rem",
-                              padding: "0.65rem 0.8rem",
-                              borderRadius: "var(--radius-sm)",
-                              background: "var(--surface)",
-                              border: "1px solid var(--border)",
-                              fontSize: "0.8rem",
-                              color: "var(--text-muted)",
-                              lineHeight: 1.5,
-                            }}
-                          >
-                            {form.compounding_frequency === "simple" ? (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setShowAdvancedFd((s) => !s)}
+                          style={{ paddingLeft: 0, fontSize: "0.82rem" }}
+                        >
+                          {showAdvancedFd ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                          Advanced options
+                        </button>
+                      </div>
+                    )}
+
+                    {showFormula && fdCalc?.maturityAmount !== null && (
+                      <div
+                        className="tabular-nums"
+                        style={{
+                          padding: "0.65rem 0.8rem",
+                          borderRadius: "var(--radius-sm)",
+                          background: "var(--surface)",
+                          border: "1px solid var(--border)",
+                          fontSize: "0.8rem",
+                          color: "var(--text-muted)",
+                          lineHeight: 1.55,
+                        }}
+                      >
+                        <div style={{ fontWeight: 600, color: "var(--text)", marginBottom: "0.2rem" }}>
+                          Method: {FD_CALC_METHODS.find((m) => m.value === fdCalc.calcMethod)?.label || fdCalc.calcMethod}
+                        </div>
+                        {fdCalc.calcMethod === "bank_style" ? (
+                          <>
+                            <div>
+                              Full periods (k): <strong>{fdCalc.k}</strong> · Leftover days: <strong>{fdCalc.leftoverDays}</strong> (basis {fdCalc.denom} days)
+                            </div>
+                            <div>
+                              After compounding: {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)}/{fdCalc.n})^{fdCalc.k} = <strong>{formatINR(fdCalc.compoundedAmount)}</strong>
+                            </div>
+                            {fdCalc.leftoverDays > 0 && (
                               <div>
-                                FD = {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)} × {fdCalc.yearsT?.toFixed(4)}) = <strong>{formatINR(fdCalc.maturityAmount)}</strong>
-                              </div>
-                            ) : (
-                              <div>
-                                FD = {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)}/{fdCalc.n})^({fdCalc.n} × {fdCalc.yearsT?.toFixed(4)}) = <strong>{formatINR(fdCalc.maturityAmount)}</strong>
+                                Simple interest for {fdCalc.leftoverDays} days: <strong>{formatINR(fdCalc.simpleInterestDays)}</strong> → Unrounded: <strong>{formatINR(fdCalc.rawMaturity)}</strong>
                               </div>
                             )}
-                            <div style={{ fontSize: "0.75rem", marginTop: "0.2rem" }}>
-                              T = {fdCalc.totalDays ? `${fdCalc.totalDays} days ÷ 365` : "Years + Months/12 + Days/365"} = {fdCalc.yearsT?.toFixed(4)} years
+                            <div>
+                              Rounding ({fdCalc.roundingMode}): <strong>{formatINR(fdCalc.maturityAmount)}</strong>
                             </div>
-                          </div>
+                          </>
+                        ) : fdCalc.calcMethod === "simple" ? (
+                          <>
+                            <div>
+                              FD = {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)} × {fdCalc.yearsT?.toFixed(4)}) = <strong>{formatINR(fdCalc.rawMaturity)}</strong>
+                            </div>
+                            <div style={{ fontSize: "0.75rem", marginTop: "0.2rem" }}>
+                              T = {fdCalc.totalDays ? `${fdCalc.totalDays} days ÷ ${fdCalc.denom}` : "Years + Months/12 + Days/365"} = {fdCalc.yearsT?.toFixed(4)} years · Rounding ({fdCalc.roundingMode}): <strong>{formatINR(fdCalc.maturityAmount)}</strong>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div>
+                              FD = {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)}/{fdCalc.n})^({fdCalc.n} × {fdCalc.yearsT?.toFixed(4)}) = <strong>{formatINR(fdCalc.rawMaturity)}</strong>
+                            </div>
+                            <div style={{ fontSize: "0.75rem", marginTop: "0.2rem" }}>
+                              T = {fdCalc.totalDays ? `${fdCalc.totalDays} days ÷ ${fdCalc.denom}` : "Years + Months/12 + Days/365"} = {fdCalc.yearsT?.toFixed(4)} years · Rounding ({fdCalc.roundingMode}): <strong>{formatINR(fdCalc.maturityAmount)}</strong>
+                            </div>
+                          </>
                         )}
+                      </div>
+                    )}
+
+                    {showAdvancedFd && (
+                      <div className="form-grid" style={{ gap: "0.65rem" }}>
+                        <div className="form-group">
+                          <label className="form-label" htmlFor="fd-day-basis">Day-count basis</label>
+                          <select
+                            id="fd-day-basis"
+                            className="select"
+                            value={form.fd_day_count_basis}
+                            onChange={(e) => handleChange("fd_day_count_basis", e.target.value)}
+                          >
+                            {FD_DAY_COUNT_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>{opt.label}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="form-group">
+                          <label className="form-label" htmlFor="fd-rounding-mode">Rounding</label>
+                          <select
+                            id="fd-rounding-mode"
+                            className="select"
+                            value={form.fd_rounding_mode}
+                            onChange={(e) => handleChange("fd_rounding_mode", e.target.value)}
+                          >
+                            {FD_ROUNDING_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>{opt.label}</option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
                     )}
 

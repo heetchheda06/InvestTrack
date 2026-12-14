@@ -74,6 +74,9 @@ def _serialize_investment(inv) -> InvestmentResponse:
         tenure_value=getattr(inv, "tenure_value", None),
         tenure_unit=getattr(inv, "tenure_unit", None),
         compounding_frequency=getattr(inv, "compounding_frequency", None),
+        fd_calc_method=getattr(inv, "fd_calc_method", None),
+        fd_day_count_basis=getattr(inv, "fd_day_count_basis", None),
+        fd_rounding_mode=getattr(inv, "fd_rounding_mode", None),
         maturity_amount=getattr(inv, "maturity_amount", None),
         maturity_amount_is_manual=bool(getattr(inv, "maturity_amount_is_manual", False)),
         tds_note=getattr(inv, "tds_note", None),
@@ -128,6 +131,12 @@ def create_investment(
     data = payload.model_dump()
     data["profile_id"] = profile.id
     if data.get("asset_type") == "fd":
+        if not data.get("fd_calc_method"):
+            data["fd_calc_method"] = "bank_style"
+        if not data.get("fd_day_count_basis"):
+            data["fd_day_count_basis"] = "365"
+        if not data.get("fd_rounding_mode"):
+            data["fd_rounding_mode"] = "nearest" if data["fd_calc_method"] == "bank_style" else "none"
         calc_mat, _, _, calc_mat_date = calculate_fd_maturity(
             principal=data.get("principal_amount"),
             interest_rate=data.get("interest_rate"),
@@ -139,6 +148,9 @@ def create_investment(
             tenure_years=data.get("tenure_years"),
             tenure_months=data.get("tenure_months"),
             tenure_days=data.get("tenure_days"),
+            fd_calc_method=data.get("fd_calc_method"),
+            day_count_basis=data.get("fd_day_count_basis"),
+            rounding_mode=data.get("fd_rounding_mode"),
         )
         if not data.get("maturity_date") and calc_mat_date:
             data["maturity_date"] = calc_mat_date
@@ -216,6 +228,11 @@ def update_investment(
                 detail="Maturity date cannot be earlier than start date.",
             )
     if new_type == "fd":
+        eff_method = updates.get("fd_calc_method", getattr(inv, "fd_calc_method", None)) or "bank_style"
+        eff_basis = updates.get("fd_day_count_basis", getattr(inv, "fd_day_count_basis", None)) or "365"
+        eff_round = updates.get("fd_rounding_mode", getattr(inv, "fd_rounding_mode", None)) or (
+            "nearest" if eff_method == "bank_style" else "none"
+        )
         calc_mat, _, _, calc_mat_date = calculate_fd_maturity(
             principal=updates.get("principal_amount", inv.principal_amount),
             interest_rate=updates.get("interest_rate", inv.interest_rate),
@@ -227,6 +244,9 @@ def update_investment(
             tenure_years=updates.get("tenure_years", getattr(inv, "tenure_years", None)),
             tenure_months=updates.get("tenure_months", getattr(inv, "tenure_months", None)),
             tenure_days=updates.get("tenure_days", getattr(inv, "tenure_days", None)),
+            fd_calc_method=eff_method,
+            day_count_basis=eff_basis,
+            rounding_mode=eff_round,
         )
         if not new_maturity and calc_mat_date:
             updates["maturity_date"] = calc_mat_date

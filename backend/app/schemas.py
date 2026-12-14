@@ -23,6 +23,9 @@ CompoundingFrequency = Literal[
     "payout_at_maturity",
 ]
 TenureUnit = Literal["years", "months", "days"]
+FdCalcMethod = Literal["bank_style", "standard", "simple"]
+FdDayCountBasis = Literal["365", "actual"]
+FdRoundingMode = Literal["nearest", "floor", "none"]
 
 TransactionType = Literal[
     "buy",
@@ -81,6 +84,9 @@ class InvestmentBase(BaseModel):
     tenure_value: Optional[int] = Field(default=None, ge=1)
     tenure_unit: Optional[TenureUnit] = None
     compounding_frequency: Optional[CompoundingFrequency] = None
+    fd_calc_method: Optional[FdCalcMethod] = None
+    fd_day_count_basis: Optional[FdDayCountBasis] = None
+    fd_rounding_mode: Optional[FdRoundingMode] = None
     maturity_amount: Optional[float] = Field(default=None, ge=0)
     maturity_amount_is_manual: bool = False
     tds_note: Optional[str] = Field(default=None, max_length=500)
@@ -157,6 +163,9 @@ class InvestmentUpdate(BaseModel):
     tenure_value: Optional[int] = Field(default=None, ge=1)
     tenure_unit: Optional[TenureUnit] = None
     compounding_frequency: Optional[CompoundingFrequency] = None
+    fd_calc_method: Optional[FdCalcMethod] = None
+    fd_day_count_basis: Optional[FdDayCountBasis] = None
+    fd_rounding_mode: Optional[FdRoundingMode] = None
     maturity_amount: Optional[float] = Field(default=None, ge=0)
     maturity_amount_is_manual: Optional[bool] = None
     tds_note: Optional[str] = Field(default=None, max_length=500)

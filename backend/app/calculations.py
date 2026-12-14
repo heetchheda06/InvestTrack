@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import calendar
+import math
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Iterable, Optional, Sequence
 
 
@@ -236,6 +238,34 @@ def calculate_fd_maturity_date(
     return None
 
 
+FD_PERIOD_MONTHS = {
+    "monthly": 1,
+    "quarterly": 3,
+    "half_yearly": 6,
+    "yearly": 12,
+    "payout_at_maturity": 3,
+}
+
+
+def _apply_fd_rounding(value: float, rounding_mode: str = "nearest") -> float:
+    mode = (rounding_mode or "nearest").lower()
+    if mode == "floor":
+        return float(math.floor(value))
+    if mode == "none":
+        return round(value, 2)
+    return float(int(Decimal(str(value)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)))
+
+
+def _fd_day_denom(start_date: Optional[date], end_date: Optional[date], day_count_basis: str = "365") -> float:
+    if str(day_count_basis or "365").lower() == "actual":
+        ref = end_date or start_date
+        if ref and calendar.isleap(ref.year):
+            return 366.0
+        if start_date and calendar.isleap(start_date.year):
+            return 366.0
+    return 365.0
+
+
 def calculate_fd_maturity(
     principal: Optional[float],
     interest_rate: Optional[float],
@@ -247,11 +277,16 @@ def calculate_fd_maturity(
     tenure_years: Optional[int] = None,
     tenure_months: Optional[int] = None,
     tenure_days: Optional[int] = None,
+    fd_calc_method: Optional[str] = "bank_style",
+    day_count_basis: Optional[str] = "365",
+    rounding_mode: Optional[str] = None,
 ) -> tuple[Optional[float], Optional[float], Optional[float], Optional[date]]:
     """
     Compute (maturity_amount, interest_earned, effective_annual_yield, computed_maturity_date).
-    Uses T = actual days between start_date and maturity_date / 365 when dates are present,
-    falling back to Years + Months/12 + Days/365 when dates are omitted.
+    Supports:
+      - bank_style (default): compound full periods k, then simple interest on leftover days; default nearest rupee.
+      - standard: FD = P * (1 + r/n)^(n * T), T = days / denom; default 2 decimals.
+      - simple: FD = P * (1 + r * T); default 2 decimals.
     """
     computed_mat_date = maturity_date or calculate_fd_maturity_date(
         start_date,
@@ -267,16 +302,64 @@ def calculate_fd_maturity(
     rate_pct = float(interest_rate or 0.0)
     r = rate_pct / 100.0
     comp = (compounding_frequency or "quarterly").lower()
+    method = (fd_calc_method or "bank_style").lower()
+    if comp == "simple":
+        method = "simple"
+    r_mode = rounding_mode or ("nearest" if method == "bank_style" else "none")
+    denom = _fd_day_denom(start_date, computed_mat_date, day_count_basis or "365")
+    p = float(principal)
 
+    if method == "bank_style":
+        total_months = 0
+        extra_days = 0
+        has_ymd = tenure_years is not None or tenure_months is not None or tenure_days is not None
+        if has_ymd and (int(tenure_years or 0) + int(tenure_months or 0) + int(tenure_days or 0) > 0):
+            total_months = int(tenure_years or 0) * 12 + int(tenure_months or 0)
+            extra_days = int(tenure_days or 0)
+        elif start_date and computed_mat_date and computed_mat_date > start_date:
+            dy, dm, dd = diff_tenure(start_date, computed_mat_date)
+            total_months = dy * 12 + dm
+            extra_days = dd
+        elif tenure_value and tenure_value > 0:
+            unit = (tenure_unit or "years").lower()
+            if unit == "years":
+                total_months = int(tenure_value) * 12
+            elif unit == "months":
+                total_months = int(tenure_value)
+            else:
+                extra_days = int(tenure_value)
+        else:
+            return round(p, 2), 0.0, 0.0, computed_mat_date
+
+        period_m = FD_PERIOD_MONTHS.get(comp, 3)
+        n = FD_COMPOUNDING_N.get(comp, 4)
+        k = total_months // period_m
+        rem_m = total_months % period_m
+        if rem_m > 0:
+            ref_start = start_date or date(2025, 1, 1)
+            k_end = add_months(ref_start, k * period_m)
+            rem_end = add_months(ref_start, total_months)
+            leftover_days = (rem_end - k_end).days + extra_days
+        else:
+            leftover_days = extra_days
+
+        compounded_amt = p * ((1.0 + r / n) ** k)
+        raw_maturity = compounded_amt * (1.0 + r * (leftover_days / denom))
+        maturity_amt = _apply_fd_rounding(raw_maturity, r_mode)
+        interest_earned = round(maturity_amt - p, 2)
+        eff_yield = (((1.0 + r / n) ** n) - 1.0) * 100.0 if r > 0 else 0.0
+        return maturity_amt, interest_earned, round(eff_yield, 2), computed_mat_date
+
+    # Standard or Simple
     if start_date and computed_mat_date and computed_mat_date > start_date:
-        t = (computed_mat_date - start_date).days / 365.0
+        t = (computed_mat_date - start_date).days / denom
     elif tenure_years is not None or tenure_months is not None or tenure_days is not None:
         y = int(tenure_years or 0)
         m = int(tenure_months or 0)
         d = int(tenure_days or 0)
         if y + m + d <= 0:
-            return round(float(principal), 2), 0.0, 0.0, computed_mat_date
-        t = float(y) + float(m) / 12.0 + float(d) / 365.0
+            return round(p, 2), 0.0, 0.0, computed_mat_date
+        t = float(y) + float(m) / 12.0 + float(d) / denom
     elif tenure_value and tenure_value > 0:
         unit = (tenure_unit or "years").lower()
         if unit == "years":
@@ -284,24 +367,25 @@ def calculate_fd_maturity(
         elif unit == "months":
             t = float(tenure_value) / 12.0
         else:
-            t = float(tenure_value) / 365.0
+            t = float(tenure_value) / denom
     else:
-        return round(float(principal), 2), 0.0, 0.0, computed_mat_date
+        return round(p, 2), 0.0, 0.0, computed_mat_date
 
-    p = float(principal)
-    if comp == "simple":
-        maturity_amt = p * (1.0 + r * t)
-        interest_earned = maturity_amt - p
+    if method == "simple":
+        raw_maturity = p * (1.0 + r * t)
+        maturity_amt = _apply_fd_rounding(raw_maturity, r_mode)
+        interest_earned = round(maturity_amt - p, 2)
         eff_yield = ((interest_earned / p / t) * 100.0) if (p > 0 and t > 0) else rate_pct
     else:
         n = FD_COMPOUNDING_N.get(comp, 4)
-        maturity_amt = p * ((1.0 + r / n) ** (n * t))
-        interest_earned = maturity_amt - p
+        raw_maturity = p * ((1.0 + r / n) ** (n * t))
+        maturity_amt = _apply_fd_rounding(raw_maturity, r_mode)
+        interest_earned = round(maturity_amt - p, 2)
         eff_yield = (((1.0 + r / n) ** n) - 1.0) * 100.0 if r > 0 else 0.0
 
     return (
-        round(maturity_amt, 2),
-        round(interest_earned, 2),
+        maturity_amt,
+        interest_earned,
         round(eff_yield, 2),
         computed_mat_date,
     )
@@ -313,11 +397,12 @@ def calculate_fd_accrued_value(
     as_of_date: date,
     maturity_date: Optional[date] = None,
     compounding_frequency: Optional[str] = "quarterly",
+    fd_calc_method: Optional[str] = "bank_style",
+    day_count_basis: Optional[str] = "365",
 ) -> float:
     """
-    Calculate accrued FD value using the configured compounding (default quarterly):
-      A = P * (1 + r / n) ** (n * t)  or  P * (1 + r * t) for simple interest
-    where t = days / 365.0 up to min(as_of_date, maturity_date).
+    Calculate accrued FD value up to min(as_of_date, maturity_date).
+    Under bank_style, compounds full periods completed so far and adds simple interest for days since the last period.
     """
     if not principal_flows:
         return 0.0
@@ -325,7 +410,11 @@ def calculate_fd_accrued_value(
     end_date = min(as_of_date, maturity_date) if maturity_date else as_of_date
     rate = (interest_rate or 0.0) / 100.0
     comp = (compounding_frequency or "quarterly").lower()
+    method = (fd_calc_method or "bank_style").lower()
+    if comp == "simple":
+        method = "simple"
     n = FD_COMPOUNDING_N.get(comp, 4)
+    period_m = FD_PERIOD_MONTHS.get(comp, 3)
     total_accrued = 0.0
 
     for start_d, amount in principal_flows:
@@ -334,9 +423,18 @@ def calculate_fd_accrued_value(
         days = max(0, (end_date - start_d).days)
         if rate <= 0 or days == 0:
             total_accrued += amount
+        elif method == "bank_style":
+            denom = _fd_day_denom(start_d, end_date, day_count_basis or "365")
+            ey, em, _ = diff_tenure(start_d, end_date)
+            k = (ey * 12 + em) // period_m
+            k_end = add_months(start_d, k * period_m)
+            leftover = max(0, (end_date - k_end).days)
+            compounded = amount * ((1.0 + rate / n) ** k)
+            total_accrued += compounded * (1.0 + rate * (leftover / denom))
         else:
-            t = days / 365.0
-            if comp == "simple":
+            denom = _fd_day_denom(start_d, end_date, day_count_basis or "365")
+            t = days / denom
+            if method == "simple":
                 total_accrued += amount * (1.0 + rate * t)
             else:
                 total_accrued += amount * ((1.0 + rate / n) ** (n * t))
@@ -520,6 +618,10 @@ def calculate_investment_metrics(
                 cash_flows.append((fd_start, -total_invested))
 
         principal_for_mat = float(p_amt) if p_amt is not None else (total_invested if total_invested > 0 else cost_basis)
+        saved_method = _get(investment, "fd_calc_method")
+        eff_method = saved_method or ("standard" if _get(investment, "maturity_amount") is not None else "bank_style")
+        eff_basis = _get(investment, "fd_day_count_basis") or "365"
+        eff_round = _get(investment, "fd_rounding_mode")
         calc_mat, calc_int, calc_yield, _ = calculate_fd_maturity(
             principal=principal_for_mat,
             interest_rate=_get(investment, "interest_rate"),
@@ -531,6 +633,9 @@ def calculate_investment_metrics(
             tenure_years=_get(investment, "tenure_years"),
             tenure_months=_get(investment, "tenure_months"),
             tenure_days=_get(investment, "tenure_days"),
+            fd_calc_method=eff_method,
+            day_count_basis=eff_basis,
+            rounding_mode=eff_round,
         )
         if _get(investment, "maturity_amount_is_manual") and _get(investment, "maturity_amount") is not None:
             fd_maturity_amount = round(float(_get(investment, "maturity_amount")), 2)
@@ -588,6 +693,8 @@ def calculate_investment_metrics(
                     ref_date,
                     mat_d,
                     _get(investment, "compounding_frequency") or "quarterly",
+                    fd_calc_method=eff_method,
+                    day_count_basis=eff_basis,
                 )
     else:
         # LIC and other: manual value, falling back to remaining invested (cost_basis)
