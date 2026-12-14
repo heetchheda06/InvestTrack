@@ -60,6 +60,11 @@ def _utc_now_naive() -> datetime:
 
 
 def _client_key(request: Request) -> str:
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        first_ip = xff.split(",")[0].strip()
+        if first_ip:
+            return first_ip
     return request.client.host if request.client else "local"
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -567,6 +568,16 @@ def verify_totp_code(secret: Optional[str], code: str) -> bool:
 _USED_TURNSTILE_TOKENS: dict[str, float] = {}
 
 
+def _is_reliable_public_ip(ip_str: Optional[str]) -> bool:
+    if not ip_str:
+        return False
+    try:
+        ip = ipaddress.ip_address(ip_str.strip())
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast)
+    except ValueError:
+        return False
+
+
 def verify_turnstile_token(token: Optional[str], remote_ip: Optional[str] = None) -> None:
     secret = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
     is_prod = (
@@ -594,14 +605,15 @@ def verify_turnstile_token(token: Optional[str], remote_ip: Optional[str] = None
         _USED_TURNSTILE_TOKENS.pop(k, None)
     tok_hash = hash_token(tok)
     if tok_hash in _USED_TURNSTILE_TOKENS:
+        logger.warning("Turnstile token replay rejected.")
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Verification failed, please try again",
         )
 
     payload: dict[str, Any] = {"secret": secret, "response": tok}
-    if remote_ip:
-        payload["remoteip"] = remote_ip
+    if _is_reliable_public_ip(remote_ip):
+        payload["remoteip"] = remote_ip.strip()
     try:
         resp = httpx.post(
             "https://challenges.cloudflare.com/turnstile/v0/siteverify",
@@ -616,10 +628,30 @@ def verify_turnstile_token(token: Optional[str], remote_ip: Optional[str] = None
             detail="Verification failed, please try again",
         )
     if not data.get("success"):
+        error_codes = data.get("error-codes") or []
+        logger.warning("Turnstile siteverify failed: error-codes=%s", error_codes)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Verification failed, please try again",
         )
+
+    returned_host = (data.get("hostname") or "").strip().lower()
+    if returned_host:
+        env_hosts = os.getenv("TURNSTILE_ALLOWED_HOSTNAMES", "")
+        allowed_hosts = (
+            {h.strip().lower() for h in env_hosts.split(",") if h.strip()}
+            if env_hosts.strip()
+            else {"investtrack-3a015.web.app", "investtrack-3a015.firebaseapp.com", "localhost", "127.0.0.1"}
+        )
+        if secret.startswith("1x00000000000000000000"):
+            allowed_hosts.add("example.com")
+        if returned_host not in allowed_hosts:
+            logger.warning("Turnstile hostname mismatch: hostname=%s", returned_host)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Verification failed, please try again",
+            )
+
     _USED_TURNSTILE_TOKENS[tok_hash] = now + 300.0
 
 

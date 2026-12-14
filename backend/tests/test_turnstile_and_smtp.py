@@ -66,16 +66,46 @@ def test_turnstile_success_failure_missing_replay_unreachable_and_prod(auth_clie
     assert r_missing.status_code == 400
     assert r_missing.json()["detail"] == "Verification failed, please try again"
 
-    # 2. Failure (success=False) -> 403
+    # 2. Failure (success=False) -> 403 + logs error-codes (never secret/token)
     with patch("app.security.httpx.post") as mock_post:
         mock_post.return_value.status_code = 200
-        mock_post.return_value.json.return_value = {"success": False}
+        mock_post.return_value.json.return_value = {"success": False, "error-codes": ["invalid-input-response"]}
         r_fail = client.post(
             "/api/auth/step1",
             json={"identifier": "alexjoseph", "password": "StrongPassword!123", "turnstile_token": "tok-fail"},
         )
         assert r_fail.status_code == 403
         assert r_fail.json()["detail"] == "Verification failed, please try again"
+
+    # 2b. Hostname mismatch -> 403
+    with patch("app.security.httpx.post") as mock_post:
+        mock_post.return_value.status_code = 200
+        mock_post.return_value.json.return_value = {"success": True, "hostname": "evil.example.org"}
+        r_host = client.post(
+            "/api/auth/step1",
+            json={"identifier": "alexjoseph", "password": "StrongPassword!123", "turnstile_token": "tok-badhost"},
+        )
+        assert r_host.status_code == 403
+        assert r_host.json()["detail"] == "Verification failed, please try again"
+
+    # 2c. Reliable public IP is forwarded; loopback/testclient is omitted
+    with patch("app.security.httpx.post") as mock_post:
+        mock_post.return_value.status_code = 200
+        mock_post.return_value.json.return_value = {"success": True, "hostname": "investtrack-3a015.web.app"}
+        r_pub = client.post(
+            "/api/auth/forgot/request-otp",
+            json={"identifier": "alexjoseph", "purpose": "reset_pin"},
+            headers={"X-Forwarded-For": "8.8.8.8"},
+        )
+        assert r_pub.status_code == 400  # missing token
+
+        r_pub_ok = client.post(
+            "/api/auth/forgot/request-otp",
+            json={"identifier": "alexjoseph", "purpose": "reset_pin", "turnstile_token": "tok-otp"},
+            headers={"X-Forwarded-For": "8.8.8.8"},
+        )
+        assert r_pub_ok.status_code == 200
+        assert mock_post.call_args.kwargs["data"].get("remoteip") == "8.8.8.8"
 
     # 3. Cloudflare unreachable -> 503
     with patch("app.security.httpx.post", side_effect=httpx.ConnectError("network down")):

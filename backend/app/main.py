@@ -323,7 +323,7 @@ async def add_security_headers(request: Request, call_next):
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' data: https://fonts.gstatic.com; "
         "img-src 'self' data: https:; "
-        "connect-src 'self' https://*.googleapis.com https://*.firebaseapp.com https://*.firebaseio.com https://challenges.cloudflare.com; "
+        "connect-src 'self' https://*.onrender.com https://*.googleapis.com https://*.firebaseapp.com https://*.firebaseio.com https://challenges.cloudflare.com; "
         "object-src 'none'; "
         "base-uri 'self'; "
         "frame-ancestors 'none'"

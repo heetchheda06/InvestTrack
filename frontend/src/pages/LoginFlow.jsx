@@ -78,6 +78,12 @@ export default function LoginFlow({
   const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [honeypot, setHoneypot] = useState("");
   const [formStartedAt] = useState(() => Date.now());
+  const turnstileConfigured = Boolean((import.meta.env.VITE_TURNSTILE_SITE_KEY || "").trim());
+  const turnstileReady = !turnstileConfigured || Boolean(turnstileToken);
+  const resetTurnstile = () => {
+    setTurnstileToken("");
+    setTurnstileResetKey((k) => k + 1);
+  };
 
   // Forgot / Reset fields
   const [forgotIdentifier, setForgotIdentifier] = useState("");
@@ -123,6 +129,7 @@ export default function LoginFlow({
     setOtpSent(false);
     setResetCode("");
     setIdentityHint(null);
+    resetTurnstile();
   };
 
   // --- Handlers ---
@@ -332,6 +339,7 @@ export default function LoginFlow({
     } catch (err) {
       handleApiError(err);
     } finally {
+      resetTurnstile();
       setLoading(false);
     }
   };
@@ -354,6 +362,7 @@ export default function LoginFlow({
     } catch (err) {
       handleApiError(err);
     } finally {
+      resetTurnstile();
       setLoading(false);
     }
   };
@@ -377,6 +386,7 @@ export default function LoginFlow({
     } catch (err) {
       handleApiError(err);
     } finally {
+      resetTurnstile();
       setLoading(false);
     }
   };
@@ -395,6 +405,7 @@ export default function LoginFlow({
     } catch (err) {
       handleApiError(err);
     } finally {
+      resetTurnstile();
       setLoading(false);
     }
   };
@@ -633,7 +644,7 @@ export default function LoginFlow({
               style={{ position: "absolute", left: "-9999px", width: 1, height: 1, opacity: 0 }}
             />
             <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileResetKey} />
-            <button type="submit" className="btn btn-primary" disabled={loading}>
+            <button type="submit" className="btn btn-primary" disabled={loading || !turnstileReady}>
               {loading ? "Creating account..." : "Create Account & Continue"}
             </button>
           </form>
@@ -677,7 +688,7 @@ export default function LoginFlow({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={loading || lockoutSeconds > 0}
+              disabled={loading || lockoutSeconds > 0 || !turnstileReady}
             >
               {loading ? "Verifying..." : "Continue to PIN"}
             </button>
@@ -928,7 +939,7 @@ export default function LoginFlow({
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  disabled={loading}
+                  disabled={loading || !turnstileReady}
                   onClick={() => handleSendOtp("reset_password")}
                 >
                   {otpSent ? "Resend OTP" : "Send OTP"}
@@ -955,7 +966,7 @@ export default function LoginFlow({
               />
             </div>
             <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileResetKey} />
-            <button type="submit" className="btn btn-primary" disabled={loading}>
+            <button type="submit" className="btn btn-primary" disabled={loading || !turnstileReady}>
               {loading ? "Resetting..." : "Reset Password"}
             </button>
             <GoogleButton
@@ -989,7 +1000,7 @@ export default function LoginFlow({
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  disabled={loading}
+                  disabled={loading || !turnstileReady}
                   onClick={() => handleSendOtp("reset_pin")}
                 >
                   Send OTP
@@ -1029,7 +1040,7 @@ export default function LoginFlow({
               <PinKeypad value={newPin} onChange={setNewPin} label="New PIN" />
             </div>
             <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileResetKey} />
-            <button type="submit" className="btn btn-primary" disabled={loading}>
+            <button type="submit" className="btn btn-primary" disabled={loading || !turnstileReady}>
               {loading ? "Resetting PIN..." : "Reset PIN"}
             </button>
             <GoogleButton
@@ -1063,7 +1074,7 @@ export default function LoginFlow({
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  disabled={loading}
+                  disabled={loading || !turnstileReady}
                   onClick={() => handleSendOtp("forgot_identity")}
                 >
                   Send OTP
@@ -1086,7 +1097,7 @@ export default function LoginFlow({
               </div>
             )}
             <TurnstileWidget onToken={setTurnstileToken} resetKey={turnstileResetKey} />
-            <button type="submit" className="btn btn-primary" disabled={loading}>
+            <button type="submit" className="btn btn-primary" disabled={loading || !turnstileReady}>
               Verify &amp; Show Hint
             </button>
             <button type="button" className="btn btn-ghost btn-sm" onClick={resetToSignIn}>

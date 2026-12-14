@@ -1,32 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
 import { useScene } from "../context/SceneContext";
-
-let cachedSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY || "";
 
 export default function TurnstileWidget({ onToken, resetKey = 0 }) {
   const containerRef = useRef(null);
   const widgetIdRef = useRef(null);
   const { theme } = useScene();
-  const [siteKey, setSiteKey] = useState(cachedSiteKey);
+  const siteKey = (import.meta.env.VITE_TURNSTILE_SITE_KEY || "").trim();
   const [loadError, setLoadError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
-
-  useEffect(() => {
-    if (cachedSiteKey) return;
-    let active = true;
-    api.getAuthConfig()
-      .then((cfg) => {
-        if (active && cfg?.turnstile_site_key) {
-          cachedSiteKey = cfg.turnstile_site_key;
-          setSiteKey(cfg.turnstile_site_key);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     if (!siteKey || !containerRef.current) return;
@@ -74,10 +55,26 @@ export default function TurnstileWidget({ onToken, resetKey = 0 }) {
     document.head.appendChild(script);
   }, [siteKey, resetKey, retryCount, theme]);
 
-  if (!siteKey) return null;
+  if (!siteKey) {
+    return (
+      <div
+        data-testid="turnstile-missing"
+        style={{
+          margin: "10px 0",
+          padding: "8px 12px",
+          borderRadius: 10,
+          fontSize: 12,
+          color: "var(--amber, #f59e0b)",
+          background: "rgba(245, 158, 11, 0.1)",
+        }}
+      >
+        Security check is not configured
+      </div>
+    );
+  }
 
   return (
-    <div style={{ margin: "10px 0", maxWidth: "100%", overflowX: "auto" }}>
+    <div data-testid="turnstile-widget" style={{ margin: "10px 0", maxWidth: "100%", overflowX: "auto" }}>
       <div ref={containerRef} />
       {loadError && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
