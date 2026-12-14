@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Optional
 
@@ -728,10 +728,10 @@ class SQLStore:
                 if row.failed_count >= max_calls:
                     return False
                 self.save_auth_attempt(
-                    "rate_limit", key, row.failed_count + 1, row.last_failed_at, None
+                    "rate_limit", key, row.failed_count + 1, None, row.last_failed_at
                 )
                 return True
-        self.save_auth_attempt("rate_limit", key, 1, now, None)
+        self.save_auth_attempt("rate_limit", key, 1, None, now)
         return True
 
 
