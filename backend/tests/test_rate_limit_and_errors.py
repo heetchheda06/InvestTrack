@@ -183,7 +183,7 @@ def test_auth_lockout_regression_login_pin_otp_google(api_client):
             "/api/auth/forgot/verify-identity",
             json={"identifier": "alex@example.com", "code": "000000"},
         )
-        assert o.status_code == 401
+        assert o.status_code == 400
     o_locked = client.post(
         "/api/auth/forgot/verify-identity",
         json={"identifier": "alex@example.com", "code": "000000"},

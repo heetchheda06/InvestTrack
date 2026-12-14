@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from ..security import (
@@ -229,6 +230,10 @@ def _verify_and_consume_otp_or_recovery(
             store.mark_otp_used(otp_row.id, now)
             return True
 
+    # 6-digit numeric OTPs cannot be 8-char alphanumeric recovery codes; skip expensive Argon2 checks
+    if cleaned.isdigit() and len(cleaned) <= 6:
+        return False
+
     norm_code = cleaned.upper()
     for rec in store.list_unused_recovery_codes(user.id):
         if verify_secret(norm_code, rec.code_hash):
@@ -236,6 +241,25 @@ def _verify_and_consume_otp_or_recovery(
             return True
 
     return False
+
+
+def _wrong_otp_response(store, key: str, user, request: Request, purpose: str) -> JSONResponse:
+    _record_failure(store, "otp", key, user=user, request=request)
+    content: dict[str, object] = {
+        "code": "INVALID_OTP",
+        "detail": "That code is incorrect or has expired. Check the code or request a new one.",
+    }
+    if user is not None:
+        acct_key = f"user:{user.id}"
+        attempt = store.get_auth_attempt("otp_acct", acct_key)
+        count = (attempt.failed_count + 1) if attempt else 1
+        store.save_auth_attempt("otp_acct", acct_key, count, None, _utc_now_naive())
+        if count >= MAX_FAILED_ATTEMPTS:
+            store.invalidate_user_otps(user.id, purpose=purpose)
+            content["attempts_left"] = 0
+        else:
+            content["attempts_left"] = MAX_FAILED_ATTEMPTS - count
+    return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content=content)
 
 
 # --- Schemas ---
@@ -569,7 +593,7 @@ def login_step1(payload: Step1Request, request: Request, store=Depends(get_store
         _record_failure(store, "step1", acct_key, user=user, request=request)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid credentials.",
+            detail="Incorrect details",
         )
 
     _clear_failures(store, "step1", key)
@@ -771,7 +795,7 @@ def login_step3_verify_password(
         _record_failure(store, "step3", key, user=user, request=request)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid credentials.",
+            detail="Incorrect details",
         )
 
     _clear_failures(store, "step3", key)
@@ -1125,6 +1149,7 @@ def request_otp(payload: ForgotOtpRequest, request: Request, store=Depends(get_s
         )
     user = store.find_user_by_identifier(payload.identifier)
     if user:
+        _clear_failures(store, "otp_acct", f"user:{user.id}")
         otp = generate_otp()
         expires = _utc_now_naive() + timedelta(minutes=OTP_EXPIRY_MINUTES)
         store.create_otp(user.id, payload.purpose, hash_secret(otp), expires)
@@ -1152,13 +1177,10 @@ def forgot_verify_identity(
     if not user or not _verify_and_consume_otp_or_recovery(
         store, user, payload.code, purpose="forgot_identity"
     ):
-        _record_failure(store, "otp", key, user=user, request=request)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired verification code.",
-        )
+        return _wrong_otp_response(store, key, user, request, purpose="forgot_identity")
 
     _clear_failures(store, "otp", key)
+    _clear_failures(store, "otp_acct", f"user:{user.id}")
     return {
         "email_hint": mask_email(user.email),
         "username_hint": mask_username(user.username),
@@ -1177,13 +1199,10 @@ def reset_password(
     if not user or not _verify_and_consume_otp_or_recovery(
         store, user, payload.code, purpose="reset_password"
     ):
-        _record_failure(store, "otp", key, user=user, request=request)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired verification code.",
-        )
+        return _wrong_otp_response(store, key, user, request, purpose="reset_password")
 
     _clear_failures(store, "otp", key)
+    _clear_failures(store, "otp_acct", f"user:{user.id}")
     store.update_user_fields(user.id, {"password_hash": hash_secret(payload.new_password)})
     store.revoke_all_user_sessions(user.id)
     dev = parse_device_info(request.headers.get("user-agent"))
@@ -1216,13 +1235,16 @@ def reset_pin(
             )
 
     if not user or not verified:
-        _record_failure(store, "otp", key, user=user, request=request)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Verification failed.",
-        )
+        if payload.verification_type == "password":
+            _record_failure(store, "otp", key, user=user, request=request)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Incorrect details",
+            )
+        return _wrong_otp_response(store, key, user, request, purpose="reset_pin")
 
     _clear_failures(store, "otp", key)
+    _clear_failures(store, "otp_acct", f"user:{user.id}")
     store.update_user_fields(user.id, {"pin_hash": hash_secret(payload.new_pin)})
     store.revoke_all_user_sessions(user.id)
     dev = parse_device_info(request.headers.get("user-agent"))

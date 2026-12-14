@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import { useToast } from "../components/ToastContext";
 import { parseProfileAvatar, useProfiles } from "../context/ProfileContext";
 import { formatINR } from "../utils/format";
+import { formatApiError } from "../utils/apiError";
 
 const RELATIONSHIPS = [
   "Self",
@@ -130,7 +131,7 @@ export default function Profiles() {
       setDrawerOpen(false);
       await refreshProfiles();
     } catch (err) {
-      setError(err.message);
+      setError(formatApiError(err));
     } finally {
       setSaving(false);
     }
@@ -151,7 +152,7 @@ export default function Profiles() {
         selectProfile(updated[0]);
       }
     } catch (err) {
-      setError(err.message);
+      setError(formatApiError(err));
     } finally {
       setDeleting(false);
     }
@@ -175,7 +176,7 @@ export default function Profiles() {
       }
       setPinTarget(null);
     } catch (err) {
-      setError(err.message);
+      setError(formatApiError(err));
     }
   };
 

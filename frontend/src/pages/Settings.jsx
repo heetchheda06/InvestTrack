@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Download, KeyRound, Link2, Lock, Shield, Sparkles, Unlink, Upload, Volume2 } from "lucide-react";
 import { api } from "../api/client";
+import { formatApiError } from "../utils/apiError";
 import { PasswordInput } from "../components/AuthWidgets";
 import GoogleButton from "../components/GoogleButton";
 import SecurityCenter from "../components/SecurityCenter";
@@ -56,7 +57,7 @@ export default function Settings({ user, onUserUpdated }) {
       setNewPw("");
       showToast("Password updated.");
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     } finally {
       setPwSaving(false);
     }
@@ -71,7 +72,7 @@ export default function Settings({ user, onUserUpdated }) {
       setNewPin("");
       showToast("PIN updated.");
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     } finally {
       setPinSaving(false);
     }
@@ -89,7 +90,7 @@ export default function Settings({ user, onUserUpdated }) {
       setBackupPw("");
       showToast("Encrypted backup downloaded.");
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     } finally {
       setBackupLoading(false);
     }
@@ -124,7 +125,7 @@ export default function Settings({ user, onUserUpdated }) {
         `Restored ${res.restored_investments} investments and ${res.restored_transactions} transactions.`
       );
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     } finally {
       setRestoreLoading(false);
     }
@@ -139,7 +140,7 @@ export default function Settings({ user, onUserUpdated }) {
       onUserUpdated?.(res.user);
       showToast(res.message);
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     } finally {
       setProviderBusy(false);
     }
@@ -152,7 +153,7 @@ export default function Settings({ user, onUserUpdated }) {
       onUserUpdated?.(res.user);
       showToast(res.message);
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     } finally {
       setProviderBusy(false);
     }

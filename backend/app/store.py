@@ -170,6 +170,15 @@ class SQLStore:
             row.used_at = used_at
             self.db.commit()
 
+    def invalidate_user_otps(self, user_id: int, purpose: Optional[str] = None) -> None:
+        q = self.db.query(OtpCode).filter(
+            OtpCode.user_id == user_id, OtpCode.used_at.is_(None)
+        )
+        if purpose:
+            q = q.filter(OtpCode.purpose == purpose)
+        q.update({OtpCode.used_at: _utc_now()}, synchronize_session=False)
+        self.db.commit()
+
     def get_auth_attempt(self, step: str, identifier: str) -> Optional[AuthAttempt]:
         return (
             self.db.query(AuthAttempt)
@@ -1179,6 +1188,12 @@ class MongoStore:
 
     def mark_otp_used(self, otp_id: int, used_at: datetime) -> None:
         self.db["otp_codes"].update_one({"id": otp_id}, {"$set": {"used_at": used_at}})
+
+    def invalidate_user_otps(self, user_id: int, purpose: Optional[str] = None) -> None:
+        q: dict[str, Any] = {"user_id": user_id, "used_at": None}
+        if purpose:
+            q["purpose"] = purpose
+        self.db["otp_codes"].update_many(q, {"$set": {"used_at": _utc_now()}})
 
     def get_auth_attempt(self, step: str, identifier: str) -> Optional[SimpleNamespace]:
         d = self.db["auth_attempts"].find_one({"step": step, "identifier": identifier})

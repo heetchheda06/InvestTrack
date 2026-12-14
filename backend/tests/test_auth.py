@@ -201,7 +201,7 @@ def test_otp_expiry_and_single_use(db_and_client):
             "new_password": STRONG_PW_2,
         },
     )
-    assert res_exp.status_code == 401
+    assert res_exp.status_code == 400
 
     # Valid OTP works once
     res_ok = client.post(
@@ -223,7 +223,7 @@ def test_otp_expiry_and_single_use(db_and_client):
             "new_password": STRONG_PW,
         },
     )
-    assert res_reuse.status_code == 401
+    assert res_reuse.status_code == 400
 
 
 def test_recovery_code_single_use_and_pin_reset(db_and_client):
@@ -253,7 +253,7 @@ def test_recovery_code_single_use_and_pin_reset(db_and_client):
             "new_pin": VALID_PIN,
         },
     )
-    assert reuse.status_code == 401
+    assert reuse.status_code == 400
 
 
 def test_lock_app_and_encrypted_backup_restore(db_and_client):

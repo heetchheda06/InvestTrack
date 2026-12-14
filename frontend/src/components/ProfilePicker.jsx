@@ -3,6 +3,7 @@ import { Lock, Shield, Users } from "lucide-react";
 import { api } from "../api/client";
 import { parseProfileAvatar, useProfiles } from "../context/ProfileContext";
 import { formatINR } from "../utils/format";
+import { formatApiError } from "../utils/apiError";
 
 export default function ProfilePicker() {
   const {
@@ -42,7 +43,7 @@ export default function ProfilePicker() {
       await unlockAndSelectProfile(unlockTarget.id, pin);
       setUnlockTarget(null);
     } catch (err) {
-      setError(err.message);
+      setError(formatApiError(err));
     } finally {
       setUnlocking(false);
     }
@@ -63,7 +64,7 @@ export default function ProfilePicker() {
       setResetMode(false);
       await refreshProfiles();
     } catch (err) {
-      setError(err.message);
+      setError(formatApiError(err));
     } finally {
       setResetting(false);
     }

@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../api/client";
+import { formatApiError } from "../utils/apiError";
 import { PasswordInput } from "./AuthWidgets";
 import { useToast } from "./ToastContext";
 
@@ -62,7 +63,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
       setSetupData(res);
       setBackupCodes([]);
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     } finally {
       setTotpBusy(false);
     }
@@ -80,7 +81,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
       showToast("Two-factor authentication enabled!", "success");
       loadSecurityData();
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     } finally {
       setTotpBusy(false);
     }
@@ -97,7 +98,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
       showToast("Two-factor authentication disabled.", "success");
       loadSecurityData();
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     } finally {
       setTotpBusy(false);
     }
@@ -109,7 +110,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
       showToast("Device signed out.", "success");
       loadSecurityData();
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     }
   };
 
@@ -123,7 +124,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
         loadSecurityData();
       }
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     }
   };
 
@@ -134,7 +135,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
       showToast(res.message, res.sent ? "success" : "info");
       loadSecurityData();
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     } finally {
       setTestEmailBusy(false);
     }
@@ -151,7 +152,7 @@ export default function SecurityCenter({ user, onUserUpdated }) {
       showToast(res.message, "success");
       window.dispatchEvent(new Event("investtrack:session-expired"));
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     } finally {
       setDelBusy(false);
     }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { formatApiError } from "../utils/apiError";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -119,7 +120,7 @@ export default function SmartImport() {
           setScanning(false);
         }
       } catch (err) {
-        setError(err.message);
+        setError(formatApiError(err));
         setScanning(false);
       }
     }, 800);
@@ -144,7 +145,7 @@ export default function SmartImport() {
       const initialJob = await api.getSmartImportJob(res.job_id);
       setJob(initialJob);
     } catch (err) {
-      setError(err.message);
+      setError(formatApiError(err));
       setScanning(false);
     }
   };
@@ -161,7 +162,7 @@ export default function SmartImport() {
       const updated = await api.getSmartImportJob(job.id);
       setJob(updated);
     } catch (err) {
-      setError(err.message);
+      setError(formatApiError(err));
     } finally {
       setUnlocking(false);
     }
@@ -186,7 +187,7 @@ export default function SmartImport() {
         };
       });
     } catch (err) {
-      setError(err.message);
+      setError(formatApiError(err));
     }
   };
 
@@ -212,7 +213,7 @@ export default function SmartImport() {
       showToast(`Imported ${res.created_investments + res.updated_investments} investments!`);
       window.dispatchEvent(new Event("investtrack:alerts-updated"));
     } catch (err) {
-      setError(err.message);
+      setError(formatApiError(err));
     } finally {
       setCommitting(false);
     }
@@ -231,7 +232,7 @@ export default function SmartImport() {
       setFiles([]);
       window.dispatchEvent(new Event("investtrack:alerts-updated"));
     } catch (err) {
-      setError(err.message);
+      setError(formatApiError(err));
     } finally {
       setUndoing(false);
     }

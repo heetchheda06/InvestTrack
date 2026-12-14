@@ -71,12 +71,14 @@ async function request(path, options = {}) {
 
   const startedAt = Date.now();
   let wakingNotified = false;
-  const slowTimer = setTimeout(() => {
-    wakingNotified = true;
-    window.dispatchEvent(
-      new CustomEvent("investtrack:server-waking", { detail: { waking: true } })
-    );
-  }, 3000);
+  const slowTimer = shouldRetry
+    ? setTimeout(() => {
+        wakingNotified = true;
+        window.dispatchEvent(
+          new CustomEvent("investtrack:server-waking", { detail: { waking: true } })
+        );
+      }, 3000)
+    : null;
 
   const backoffSchedule = [2000, 4000, 6000, 8000, 10000];
   let attempt = 0;
@@ -120,13 +122,30 @@ async function request(path, options = {}) {
         const attemptDuration = Date.now() - attemptStart;
 
         if (!shouldRetry || (!isAbort && !isNetwork)) {
+          if (isAbort || isNetwork) {
+            const netErr = new Error(
+              err?.message || "Unable to reach the server. Please check your connection."
+            );
+            netErr.isNetworkError = true;
+            throw netErr;
+          }
           throw err;
         }
         if (isNetwork && !isAbort && attemptDuration < 500) {
           immediateNetFailures += 1;
           if (immediateNetFailures >= 2 && !wakingNotified) {
-            throw err;
+            const netErr = new Error(
+              err?.message || "Unable to reach the server. Please check your connection."
+            );
+            netErr.isNetworkError = true;
+            throw netErr;
           }
+        }
+        if (!wakingNotified && elapsed >= 3000) {
+          wakingNotified = true;
+          window.dispatchEvent(
+            new CustomEvent("investtrack:server-waking", { detail: { waking: true } })
+          );
         }
         if (elapsed >= wakeBudget) {
           const timeoutErr = new Error("Server is taking too long");
@@ -142,7 +161,7 @@ async function request(path, options = {}) {
       }
     }
   } finally {
-    clearTimeout(slowTimer);
+    if (slowTimer) clearTimeout(slowTimer);
     if (wakingNotified) {
       window.dispatchEvent(
         new CustomEvent("investtrack:server-waking", { detail: { waking: false } })
@@ -170,20 +189,32 @@ async function request(path, options = {}) {
       window.dispatchEvent(new Event("investtrack:session-expired"));
     }
     let message = `Request failed (${res.status})`;
+    let errorCode = null;
+    let attemptsLeft = null;
     try {
       const data = await res.json();
+      if (typeof data.code === "string") errorCode = data.code;
+      if (typeof data.attempts_left === "number") attemptsLeft = data.attempts_left;
       if (typeof data.detail === "string") {
         message = data.detail;
+      } else if (data.detail && typeof data.detail === "object" && !Array.isArray(data.detail)) {
+        if (typeof data.detail.message === "string") message = data.detail.message;
+        if (typeof data.detail.code === "string") errorCode = data.detail.code;
+        if (typeof data.detail.attempts_left === "number") attemptsLeft = data.detail.attempts_left;
       } else if (Array.isArray(data.detail)) {
         message = data.detail
-          .map((err) => `${err.loc?.slice(1).join(".") || "field"}: ${err.msg}`)
+          .map((item) => `${item.loc?.slice(1).join(".") || "field"}: ${item.msg}`)
           .join("; ");
+      } else if (typeof data.message === "string") {
+        message = data.message;
       }
     } catch {
       // ignore json parse error
     }
     const err = new Error(message);
     err.status = res.status;
+    if (errorCode) err.code = errorCode;
+    if (attemptsLeft !== null) err.attemptsLeft = attemptsLeft;
     const retryAfter = res.headers.get("Retry-After");
     if (retryAfter) err.retryAfter = Number(retryAfter);
     throw err;

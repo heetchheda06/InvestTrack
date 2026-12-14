@@ -11,6 +11,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { api } from "../api/client";
+import { formatApiError } from "../utils/apiError";
 import { PasswordInput, PinKeypad } from "../components/AuthWidgets";
 import GoogleButton from "../components/GoogleButton";
 import TurnstileWidget from "../components/TurnstileWidget";
@@ -111,7 +112,7 @@ export default function LoginFlow({
   }, [lockoutSeconds]);
 
   const handleApiError = (err) => {
-    setError(err.message);
+    setError(formatApiError(err));
     if (err.status === 429 && err.retryAfter) {
       setLockoutSeconds(err.retryAfter);
     }
