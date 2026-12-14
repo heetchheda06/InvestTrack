@@ -887,63 +887,76 @@ export default function InvestmentModal({
                 <div className="form-group full">
                   <label className="form-label">Tenure (optional)</label>
                   <div className="tenure-grid">
-                    <div>
-                      <label className="text-muted" style={{ fontSize: "0.74rem", display: "block", marginBottom: "0.2rem" }} htmlFor="fd-tenure-years">
-                        Years (0–30)
+                    <div className="tenure-field">
+                      <label className="tenure-label" htmlFor="fd-tenure-years">
+                        Years
                       </label>
                       <input
                         id="fd-tenure-years"
-                        className="input"
+                        className="input tenure-input"
                         type="number"
+                        inputMode="numeric"
                         min="0"
                         max="30"
                         step="1"
                         placeholder="0"
+                        aria-label="Years (0-30)"
+                        title="Years (0–30)"
                         value={form.tenure_years}
                         onChange={(e) => handleTenurePartChange("tenure_years", e.target.value)}
                       />
                     </div>
-                    <div>
-                      <label className="text-muted" style={{ fontSize: "0.74rem", display: "block", marginBottom: "0.2rem" }} htmlFor="fd-tenure-months">
-                        Months (0–11)
+                    <div className="tenure-field">
+                      <label className="tenure-label" htmlFor="fd-tenure-months">
+                        Months
                       </label>
                       <input
                         id="fd-tenure-months"
-                        className="input"
+                        className="input tenure-input"
                         type="number"
+                        inputMode="numeric"
                         min="0"
                         step="1"
                         placeholder="0"
+                        aria-label="Months (0-11)"
+                        title="Months (0–11)"
                         value={form.tenure_months}
                         onChange={(e) => handleTenurePartChange("tenure_months", e.target.value)}
                       />
                     </div>
-                    <div>
-                      <label className="text-muted" style={{ fontSize: "0.74rem", display: "block", marginBottom: "0.2rem" }} htmlFor="fd-tenure-days">
-                        Days (0–30)
+                    <div className="tenure-field">
+                      <label className="tenure-label" htmlFor="fd-tenure-days">
+                        Days
                       </label>
                       <input
                         id="fd-tenure-days"
-                        className="input"
+                        className="input tenure-input"
                         type="number"
+                        inputMode="numeric"
                         min="0"
                         step="1"
                         placeholder="0"
+                        aria-label="Days (0-30)"
+                        title="Days (0–30)"
                         value={form.tenure_days}
                         onChange={(e) => handleTenurePartChange("tenure_days", e.target.value)}
                       />
                     </div>
                   </div>
-                  {tenureHint && (
-                    <span className="text-muted" style={{ fontSize: "0.78rem", color: "var(--primary)", marginTop: "0.25rem", display: "block" }}>
-                      {tenureHint}
-                    </span>
-                  )}
-                  {(Number(form.tenure_years || 0) + Number(form.tenure_months || 0) + Number(form.tenure_days || 0) > 0) && (
-                    <span className="text-muted" style={{ fontSize: "0.78rem", marginTop: "0.25rem", display: "block" }}>
-                      Tenure: {formatTenureVerbose(Number(form.tenure_years || 0), Number(form.tenure_months || 0), Number(form.tenure_days || 0))}
-                      {fdCalc?.totalDays > 0 ? ` (${fdCalc.totalDays} days)` : ""}
-                    </span>
+                  {(tenureHint || Number(form.tenure_years || 0) + Number(form.tenure_months || 0) + Number(form.tenure_days || 0) > 0) && (
+                    <div className="tenure-meta">
+                      {tenureHint && (
+                        <span style={{ color: "var(--primary)", fontWeight: 500 }}>
+                          {tenureHint}
+                        </span>
+                      )}
+                      {Number(form.tenure_years || 0) + Number(form.tenure_months || 0) + Number(form.tenure_days || 0) > 0 && (
+                        <span className="text-muted">
+                          Tenure: {formatTenureVerbose(Number(form.tenure_years || 0), Number(form.tenure_months || 0), Number(form.tenure_days || 0))}
+                          {fdCalc?.totalDays > 0 ? ` (${fdCalc.totalDays} days)` : ""}
+                        </span>
+                      )}
+                    </div>
                   )}
                   {errors.tenure && (
                     <span className="form-error">{errors.tenure}</span>

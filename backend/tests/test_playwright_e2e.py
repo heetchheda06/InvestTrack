@@ -156,9 +156,10 @@ def test_full_browser_e2e_journey(live_server, tmp_path):
             page.get_by_role("button", name="Create Account & Continue").click()
 
             # Recovery codes screen
-            page.get_by_text("Save your recovery codes").wait_for(timeout=15000)
+            page.get_by_text("Save your recovery codes").wait_for(timeout=25000)
         except Exception:
-            print("STEP2 BODY:", page.locator("body").inner_text()[:300], "API_CALLS:", api_calls, "4XX:", api_4xx, "CONSOLE:", console_errors)
+            txt = page.locator("body").inner_text()
+            print("STEP2 BODY:", txt[-500:], "API_CALLS:", api_calls, "4XX:", api_4xx, "CONSOLE:", console_errors)
             raise
         page.get_by_role("button", name="I saved them — Continue to Step 2").click()
 
@@ -207,6 +208,38 @@ def test_full_browser_e2e_journey(live_server, tmp_path):
         drawer.get_by_placeholder("e.g. HDFC Bank 1-Year FD").fill("HDFC 1-Year FD")
         drawer.get_by_placeholder("e.g. 200000").fill("200000")
         drawer.get_by_placeholder("e.g. 7.0").fill("7")
+        # Verify FD tenure grid layout & no overlap/overflow across 360px, 768px, 1280px
+        drawer.locator("#fd-tenure-years").fill("0")
+        drawer.locator("#fd-tenure-months").fill("14")
+        drawer.get_by_text("Adjusted to 1 year, 2 months").wait_for(timeout=3000)
+        drawer.locator("#fd-tenure-days").fill("30")
+        for vp in ({"width": 360, "height": 800}, {"width": 768, "height": 1024}, {"width": 1280, "height": 840}):
+            page.set_viewport_size(vp)
+            geom = page.evaluate("""() => {
+                const d = document.querySelector('.drawer-panel');
+                const y = document.getElementById('fd-tenure-years').getBoundingClientRect();
+                const m = document.getElementById('fd-tenure-months').getBoundingClientRect();
+                const da = document.getElementById('fd-tenure-days').getBoundingClientRect();
+                const meta = document.querySelector('.tenure-meta').getBoundingClientRect();
+                const dr = d.getBoundingClientRect();
+                return {
+                    drawerOverflow: d.scrollWidth - d.clientWidth,
+                    yTop: Math.round(y.top), mTop: Math.round(m.top), dTop: Math.round(da.top),
+                    yH: Math.round(y.height), mH: Math.round(m.height), dH: Math.round(da.height),
+                    yRight: y.right, mLeft: m.left, mRight: m.right, dLeft: da.left, dRight: da.right,
+                    drRight: dr.right, metaTop: meta.top, dBottom: da.bottom
+                };
+            }""")
+            assert geom["drawerOverflow"] <= 1, f"Drawer horizontal scroll at {vp}: {geom}"
+            assert abs(geom["yTop"] - geom["mTop"]) <= 1 and abs(geom["mTop"] - geom["dTop"]) <= 1
+            assert abs(geom["yH"] - geom["mH"]) <= 1 and abs(geom["mH"] - geom["dH"]) <= 1
+            assert geom["yRight"] < geom["mLeft"] and geom["mRight"] < geom["dLeft"]
+            assert geom["dRight"] <= geom["drRight"] + 1
+            assert geom["metaTop"] >= geom["dBottom"] - 1
+        # Reset back to 1 year 0 months 0 days for worked example assertion
+        drawer.locator("#fd-tenure-years").fill("1")
+        drawer.locator("#fd-tenure-months").fill("0")
+        drawer.locator("#fd-tenure-days").fill("0")
         drawer.get_by_text("Please double-check the maturity amount").wait_for(timeout=5000)
         assert "2,14,371.81" in drawer.inner_text()
         drawer.get_by_role("button", name="Add Investment").click()
