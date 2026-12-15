@@ -278,3 +278,133 @@ def test_commit_messy_extracted_fields_does_not_500(client_and_db, monkeypatch):
     assert commit_res.status_code == 200
     assert commit_res.json()["created_investments"] == 1
 
+
+def test_commit_profile_id_fallback_cross_user_and_atomic_rollback(client_and_db, monkeypatch):
+    from types import SimpleNamespace
+    import app.routers.smart_import as si_router
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    client, _ = client_and_db
+
+    # Create 6-row LIC month-wise premium chart Excel file
+    import io
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "LIC Chart"
+    ws.append([
+        "Sr. No.", "Name", "Policy No.", "Sum Assured", "Plan", "P/T/B",
+        "Comm Dt", "Last Dt", "Pay Term",
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ])
+    for i in range(1, 7):
+        ws.append([
+            i, f"Heet Policy {i}", f"90450000{i}", 500000, f"Plan 91{i}", "20/20/Q",
+            "15-01-2022", "15-01-2042", 20,
+            12000, "", "", 12000, "", "", 12000, "", "", 12000, "", "",
+        ])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    up = client.post(
+        "/api/smart-import/upload",
+        files={"files": ("lic_chart.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        data={"consent": "true"},
+    )
+    assert up.status_code in (200, 202)
+    job_id = up.json()["job_id"]
+    job = client.get(f"/api/smart-import/jobs/{job_id}").json()
+    assert job["summary"]["document_types"] == ["lic_premium_chart"]
+    assert len(job["items"]) == 6
+    assert all(not it["needs_attention"] for it in job["items"])
+
+    item_ids = [it["id"] for it in job["items"]]
+
+    # 1. Forced mid-commit failure rolls back all created investments (all-or-nothing)
+    from app.store import SQLStore
+
+    orig_create = SQLStore.create_investment
+    call_count = {"n": 0}
+
+    def flaky_create(self, data):
+        call_count["n"] += 1
+        if call_count["n"] == 3:
+            raise RuntimeError("Simulated DB crash")
+        return orig_create(self, data)
+
+    monkeypatch.setattr(SQLStore, "create_investment", flaky_create)
+    fail_res = client.post(
+        f"/api/smart-import/jobs/{job_id}/commit",
+        json={"item_ids": item_ids},
+    )
+    assert fail_res.status_code == 500
+    assert "Nothing was imported" in fail_res.json()["detail"]
+    assert len(client.get("/api/investments").json()) == 0
+    monkeypatch.setattr(SQLStore, "create_investment", orig_create)
+
+    # 2. Commit succeeds for all 6 LIC items
+    ok_res = client.post(
+        f"/api/smart-import/jobs/{job_id}/commit",
+        json={"item_ids": item_ids},
+    )
+    assert ok_res.status_code == 200
+    assert ok_res.json()["created_investments"] == 6
+    assert len(client.get("/api/investments").json()) == 6
+
+    # 3. Old job SimpleNamespace WITHOUT profile_id attribute falls back safely to active profile
+    from app.store import SQLStore as _SQLStore
+
+    orig_get_job = _SQLStore.get_import_job
+
+    def legacy_job(self, jid, profile_id=None):
+        real = orig_get_job(self, jid, profile_id=profile_id)
+        if not real:
+            return None
+        return SimpleNamespace(
+            id=real.id,
+            status=real.status,
+            file_names_json=real.file_names_json,
+            summary_json=real.summary_json,
+            error_message=real.error_message,
+            created_at=real.created_at,
+            updated_at=real.updated_at,
+            expires_at=real.expires_at,
+            items=real.items,
+        )
+
+    monkeypatch.setattr(_SQLStore, "get_import_job", legacy_job)
+    legacy_commit = client.post(
+        f"/api/smart-import/jobs/{job_id}/commit",
+        json={"item_ids": [item_ids[0]]},
+    )
+    assert legacy_commit.status_code == 200
+
+    # 4. Job belonging to another user's profile is rejected with 403
+    def foreign_job(self, jid, profile_id=None):
+        real = orig_get_job(self, jid, profile_id=profile_id)
+        if not real:
+            return None
+        return SimpleNamespace(
+            id=real.id,
+            profile_id=999999,
+            status=real.status,
+            file_names_json=real.file_names_json,
+            summary_json=real.summary_json,
+            error_message=real.error_message,
+            created_at=real.created_at,
+            updated_at=real.updated_at,
+            expires_at=real.expires_at,
+            items=real.items,
+        )
+
+    monkeypatch.setattr(_SQLStore, "get_import_job", foreign_job)
+    forbidden_res = client.post(
+        f"/api/smart-import/jobs/{job_id}/commit",
+        json={"item_ids": [item_ids[0]]},
+    )
+    assert forbidden_res.status_code == 403
+    assert si_router is not None
+
+

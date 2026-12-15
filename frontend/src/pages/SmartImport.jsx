@@ -242,7 +242,11 @@ export default function SmartImport() {
       showToast(`Imported ${res.created_investments + res.updated_investments} investments!`);
       window.dispatchEvent(new Event("investtrack:alerts-updated"));
     } catch (err) {
-      setError(formatApiError(err));
+      setError(
+        err?.status >= 500 || !err?.message
+          ? "We couldn't save these items. Nothing was imported. Please try again."
+          : formatApiError(err)
+      );
     } finally {
       setCommitting(false);
     }

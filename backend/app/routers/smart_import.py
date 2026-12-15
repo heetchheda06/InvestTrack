@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -20,10 +21,12 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from sqlalchemy.orm import sessionmaker
+
+logger = logging.getLogger("investtrack.smart_import")
 
 from ..calculations import calculate_fd_maturity, diff_tenure
 from ..database import SessionLocal
@@ -504,239 +507,278 @@ def _to_str(val: Any, max_len: Optional[int] = None) -> Optional[str]:
 def commit_import_job(
     job_id: str,
     payload: CommitImportRequest,
+    request: Request,
     profile=Depends(get_active_profile),
     store=Depends(get_store),
 ):
     job = store.get_import_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Import job not found.")
-    target_pid = job.profile_id or profile.id
+    target_pid = getattr(job, "profile_id", None) or profile.id
     if not store.get_profile(target_pid, owner_user_id=profile.owner_user_id):
-        raise HTTPException(status_code=404, detail="Profile not found.")
+        raise HTTPException(
+            status_code=403,
+            detail="You don't have access to that family member's portfolio.",
+        )
 
     selected = set(payload.item_ids)
     created_investments = 0
     updated_investments = 0
     created_transactions = 0
     by_category: dict[str, int] = {}
+    created_inv_ids: list[int] = []
+    created_tx_ids: list[int] = []
+    prev_item_statuses: list[tuple[int, str]] = []
 
-    for it in job.items:
-        if it.id not in selected or it.action == "skip":
-            store.update_import_item(it.id, {"status": "skipped"})
-            continue
+    try:
+        for it in job.items:
+            prev_item_statuses.append((it.id, getattr(it, "status", "pending")))
+            if it.id not in selected or it.action == "skip":
+                store.update_import_item(it.id, {"status": "skipped"})
+                continue
 
-        ext = json.loads(it.extracted_json) if it.extracted_json else {}
-        cat = "stock_etf" if it.category == "stock" else it.category
-        if cat not in ASSET_TYPES:
-            cat = "other"
-        by_category[cat] = by_category.get(cat, 0) + 1
+            ext = json.loads(it.extracted_json) if it.extracted_json else {}
+            cat = "stock_etf" if it.category == "stock" else it.category
+            if cat not in ASSET_TYPES:
+                cat = "other"
+            by_category[cat] = by_category.get(cat, 0) + 1
 
-        inv_payload: dict[str, Any] = {
-            "name": (_to_str(ext.get("name"), 200) or "Imported Holding"),
-            "asset_type": cat,
-            "symbol": _to_str(ext.get("symbol"), 60),
-            "platform": _to_str(ext.get("platform"), 120),
-            "notes": _to_str(ext.get("notes")),
-            "import_batch_id": job_id,
-            "profile_id": target_pid,
-        }
+            inv_payload: dict[str, Any] = {
+                "name": (_to_str(ext.get("name"), 200) or "Imported Holding"),
+                "asset_type": cat,
+                "symbol": _to_str(ext.get("symbol"), 60),
+                "platform": _to_str(ext.get("platform"), 120),
+                "notes": _to_str(ext.get("notes")),
+                "import_batch_id": job_id,
+                "profile_id": target_pid,
+            }
 
-        if cat == "stock_etf":
-            inv_payload["current_price"] = _to_float(ext.get("current_price")) or _to_float(ext.get("avg_buy_price"))
-            inv_payload["start_date"] = _to_date_obj(ext.get("purchase_date"))
-        elif cat == "mutual_fund":
-            inv_payload["folio_number"] = _to_str(ext.get("folio_number"), 80)
-            inv_payload["invested_amount"] = _to_float(ext.get("invested_amount"))
-            inv_payload["current_value"] = _to_float(ext.get("current_value"))
-            sip_st = _to_str(ext.get("sip_status")) or "none"
-            inv_payload["sip_status"] = sip_st if sip_st in ("active", "stopped", "none") else "none"
-            inv_payload["sip_amount"] = _to_float(ext.get("sip_amount"))
-            inv_payload["sip_frequency"] = _to_str(ext.get("sip_frequency"), 30) or (
-                "monthly" if inv_payload["sip_status"] == "active" else None
-            )
-            inv_payload["sip_day"] = _to_int(ext.get("sip_day"))
-            inv_payload["sip_start_date"] = _to_date_obj(ext.get("sip_start_date"))
-        elif cat == "fd":
-            p_amt = _to_float(ext.get("principal_amount"))
-            rate = _to_float(ext.get("interest_rate"))
-            s_date = _to_date_obj(ext.get("start_date"))
-            m_date = _to_date_obj(ext.get("maturity_date"))
-            comp = _to_str(ext.get("compounding_frequency"), 30) or "quarterly"
-            t_val = _to_float(ext.get("tenure_value"))
-            t_unit = _to_str(ext.get("tenure_unit"), 20) or "years"
-            t_y = _to_int(ext.get("tenure_years"))
-            t_m = _to_int(ext.get("tenure_months"))
-            t_d = _to_int(ext.get("tenure_days"))
-            if t_y is None and t_m is None and t_d is None and t_val:
-                if t_unit == "years":
-                    t_y, t_m, t_d = int(t_val), 0, 0
-                elif t_unit == "months":
-                    t_y, t_m, t_d = int(t_val) // 12, int(t_val) % 12, 0
-                elif t_unit == "days":
-                    t_y, t_m, t_d = 0, int(t_val) // 30, int(t_val) % 30
-            calc_mat, calc_mat_date = None, None
-            try:
-                calc_mat, _, _, calc_mat_date = calculate_fd_maturity(
-                    principal=p_amt,
-                    interest_rate=rate,
-                    tenure_value=int(t_val) if t_val is not None else None,
-                    tenure_unit=t_unit,
-                    start_date=s_date,
-                    maturity_date=m_date,
-                    compounding_frequency=comp,
-                    tenure_years=t_y,
-                    tenure_months=t_m,
-                    tenure_days=t_d,
+            if cat == "stock_etf":
+                inv_payload["current_price"] = _to_float(ext.get("current_price")) or _to_float(ext.get("avg_buy_price"))
+                inv_payload["start_date"] = _to_date_obj(ext.get("purchase_date"))
+            elif cat == "mutual_fund":
+                inv_payload["folio_number"] = _to_str(ext.get("folio_number"), 80)
+                inv_payload["invested_amount"] = _to_float(ext.get("invested_amount"))
+                inv_payload["current_value"] = _to_float(ext.get("current_value"))
+                sip_st = _to_str(ext.get("sip_status")) or "none"
+                inv_payload["sip_status"] = sip_st if sip_st in ("active", "stopped", "none") else "none"
+                inv_payload["sip_amount"] = _to_float(ext.get("sip_amount"))
+                inv_payload["sip_frequency"] = _to_str(ext.get("sip_frequency"), 30) or (
+                    "monthly" if inv_payload["sip_status"] == "active" else None
                 )
-            except Exception:
-                pass
-            final_mat_date = m_date or calc_mat_date
-            if t_y is None and t_m is None and t_d is None and s_date and final_mat_date and final_mat_date > s_date:
-                t_y, t_m, t_d = diff_tenure(s_date, final_mat_date)
-            manual_mat = _to_float(ext.get("maturity_amount"))
-            inv_payload.update(
-                {
-                    "fd_number": _to_str(ext.get("fd_number"), 80),
-                    "principal_amount": p_amt,
-                    "interest_rate": rate,
-                    "tenure_years": t_y,
-                    "tenure_months": t_m,
-                    "tenure_days": t_d,
-                    "tenure_value": int(t_val) if t_val is not None else None,
-                    "tenure_unit": t_unit if t_val else None,
-                    "compounding_frequency": comp,
-                    "start_date": s_date,
-                    "maturity_date": final_mat_date,
-                    "maturity_amount": manual_mat if manual_mat is not None else calc_mat,
-                    "maturity_amount_is_manual": manual_mat is not None,
-                    "tds_note": _to_str(ext.get("tds_note"), 200),
-                }
-            )
-        elif cat == "lic":
-            inv_payload.update(
-                {
-                    "policy_number": _to_str(ext.get("policy_number"), 80),
-                    "premium_amount": _to_float(ext.get("premium_amount")),
-                    "premium_frequency": _to_str(ext.get("premium_frequency"), 30) or "yearly",
-                    "sum_assured": _to_float(ext.get("sum_assured")),
-                    "start_date": _to_date_obj(ext.get("start_date")),
-                    "maturity_date": _to_date_obj(ext.get("maturity_date")),
-                    "current_value": _to_float(ext.get("current_value")),
-                }
-            )
-        else:
-            inv_payload.update(
-                {
-                    "current_value": _to_float(ext.get("current_value")),
-                    "interest_rate": _to_float(ext.get("interest_rate")),
-                    "start_date": _to_date_obj(ext.get("start_date")),
-                    "maturity_date": _to_date_obj(ext.get("maturity_date")),
-                }
-            )
-
-        target_inv = None
-        if it.action in ("merge", "update") and it.duplicate_of_id:
-            if it.action == "update":
-                upd = {
-                    k: v
-                    for k, v in inv_payload.items()
-                    if v is not None and k not in ("import_batch_id", "asset_type", "profile_id")
-                }
-                target_inv = store.update_investment(it.duplicate_of_id, upd, profile_id=target_pid)
-                if target_inv:
-                    updated_investments += 1
-            else:
-                target_inv = store.get_investment(it.duplicate_of_id, profile_id=target_pid)
-                if target_inv:
-                    updated_investments += 1
-
-        if target_inv is None:
-            target_inv = store.create_investment(inv_payload)
-            created_investments += 1
-
-        # Create transactions attached to this item, or opening transaction if none
-        txs = ext.get("transactions") or []
-        if txs:
-            for tx in txs:
-                if not isinstance(tx, dict):
-                    continue
-                tx_date = _to_date_obj(tx.get("date")) or date.today()
-                qty = _to_float(tx.get("quantity"))
-                price = _to_float(tx.get("price"))
-                amt = _to_float(tx.get("amount"))
-                if qty and price is not None:
-                    amt = round(float(qty) * float(price), 2)
-                if not amt or amt <= 0:
-                    continue
-                tx_type = _to_str(tx.get("type"), 30) or "buy"
-                if tx_type not in TRANSACTION_TYPES:
-                    tx_type = "buy"
-                store.create_transaction(
+                inv_payload["sip_day"] = _to_int(ext.get("sip_day"))
+                inv_payload["sip_start_date"] = _to_date_obj(ext.get("sip_start_date"))
+            elif cat == "fd":
+                p_amt = _to_float(ext.get("principal_amount"))
+                rate = _to_float(ext.get("interest_rate"))
+                s_date = _to_date_obj(ext.get("start_date"))
+                m_date = _to_date_obj(ext.get("maturity_date"))
+                comp = _to_str(ext.get("compounding_frequency"), 30) or "quarterly"
+                t_val = _to_float(ext.get("tenure_value"))
+                t_unit = _to_str(ext.get("tenure_unit"), 20) or "years"
+                t_y = _to_int(ext.get("tenure_years"))
+                t_m = _to_int(ext.get("tenure_months"))
+                t_d = _to_int(ext.get("tenure_days"))
+                if t_y is None and t_m is None and t_d is None and t_val:
+                    if t_unit == "years":
+                        t_y, t_m, t_d = int(t_val), 0, 0
+                    elif t_unit == "months":
+                        t_y, t_m, t_d = int(t_val) // 12, int(t_val) % 12, 0
+                    elif t_unit == "days":
+                        t_y, t_m, t_d = 0, int(t_val) // 30, int(t_val) % 30
+                calc_mat, calc_mat_date = None, None
+                try:
+                    calc_mat, _, _, calc_mat_date = calculate_fd_maturity(
+                        principal=p_amt,
+                        interest_rate=rate,
+                        tenure_value=int(t_val) if t_val is not None else None,
+                        tenure_unit=t_unit,
+                        start_date=s_date,
+                        maturity_date=m_date,
+                        compounding_frequency=comp,
+                        tenure_years=t_y,
+                        tenure_months=t_m,
+                        tenure_days=t_d,
+                    )
+                except Exception:
+                    pass
+                final_mat_date = m_date or calc_mat_date
+                if t_y is None and t_m is None and t_d is None and s_date and final_mat_date and final_mat_date > s_date:
+                    t_y, t_m, t_d = diff_tenure(s_date, final_mat_date)
+                manual_mat = _to_float(ext.get("maturity_amount"))
+                inv_payload.update(
                     {
-                        "investment_id": target_inv.id,
-                        "type": tx_type,
-                        "date": tx_date,
-                        "quantity": qty,
-                        "price": price,
-                        "amount": amt,
-                        "fees": _to_float(tx.get("fees")) or 0.0,
-                        "notes": _to_str(tx.get("notes")) or "Smart Import",
-                        "import_batch_id": job_id,
+                        "fd_number": _to_str(ext.get("fd_number"), 80),
+                        "principal_amount": p_amt,
+                        "interest_rate": rate,
+                        "tenure_years": t_y,
+                        "tenure_months": t_m,
+                        "tenure_days": t_d,
+                        "tenure_value": int(t_val) if t_val is not None else None,
+                        "tenure_unit": t_unit if t_val else None,
+                        "compounding_frequency": comp,
+                        "start_date": s_date,
+                        "maturity_date": final_mat_date,
+                        "maturity_amount": manual_mat if manual_mat is not None else calc_mat,
+                        "maturity_amount_is_manual": manual_mat is not None,
+                        "tds_note": _to_str(ext.get("tds_note"), 200),
                     }
                 )
-                created_transactions += 1
-        elif it.action == "create":
-            # Create opening transaction so Dashboard monthly chart & totals match
-            if cat == "stock_etf" and _to_float(ext.get("quantity")) and _to_float(ext.get("avg_buy_price")) is not None:
-                qty = _to_float(ext["quantity"]) or 0.0
-                pr = _to_float(ext["avg_buy_price"]) or 0.0
-                if qty > 0:
-                    store.create_transaction(
-                        {
-                            "investment_id": target_inv.id,
-                            "type": "buy",
-                            "date": _to_date_obj(ext.get("purchase_date")) or date.today(),
-                            "quantity": qty,
-                            "price": pr,
-                            "amount": round(qty * pr, 2),
-                            "fees": 0.0,
-                            "notes": "Smart Import opening position",
-                            "import_batch_id": job_id,
-                        }
-                    )
-                    created_transactions += 1
-            elif cat == "mutual_fund" and _to_float(ext.get("invested_amount")):
-                amt = _to_float(ext["invested_amount"]) or 0.0
-                if amt > 0:
-                    store.create_transaction(
-                        {
-                            "investment_id": target_inv.id,
-                            "type": "sip" if ext.get("sip_status") == "active" else "buy",
-                            "date": _to_date_obj(ext.get("sip_start_date")) or date.today(),
-                            "amount": amt,
-                            "fees": 0.0,
-                            "notes": "Smart Import",
-                            "import_batch_id": job_id,
-                        }
-                    )
-                    created_transactions += 1
-            elif cat == "fd" and _to_float(ext.get("principal_amount")):
-                amt = _to_float(ext["principal_amount"]) or 0.0
-                if amt > 0:
-                    store.create_transaction(
-                        {
-                            "investment_id": target_inv.id,
-                            "type": "deposit",
-                            "date": _to_date_obj(ext.get("start_date")) or date.today(),
-                            "amount": amt,
-                            "fees": 0.0,
-                            "notes": "Smart Import FD deposit",
-                            "import_batch_id": job_id,
-                        }
-                    )
-                    created_transactions += 1
+            elif cat == "lic":
+                inv_payload.update(
+                    {
+                        "policy_number": _to_str(ext.get("policy_number"), 80),
+                        "premium_amount": _to_float(ext.get("premium_amount")),
+                        "premium_frequency": _to_str(ext.get("premium_frequency"), 30) or "yearly",
+                        "sum_assured": _to_float(ext.get("sum_assured")),
+                        "start_date": _to_date_obj(ext.get("start_date")),
+                        "maturity_date": _to_date_obj(ext.get("maturity_date")),
+                        "current_value": _to_float(ext.get("current_value")),
+                    }
+                )
+            else:
+                inv_payload.update(
+                    {
+                        "current_value": _to_float(ext.get("current_value")),
+                        "interest_rate": _to_float(ext.get("interest_rate")),
+                        "start_date": _to_date_obj(ext.get("start_date")),
+                        "maturity_date": _to_date_obj(ext.get("maturity_date")),
+                    }
+                )
 
-        store.update_import_item(it.id, {"status": "imported"})
+            target_inv = None
+            if it.action in ("merge", "update") and it.duplicate_of_id:
+                if it.action == "update":
+                    upd = {
+                        k: v
+                        for k, v in inv_payload.items()
+                        if v is not None and k not in ("import_batch_id", "asset_type", "profile_id")
+                    }
+                    target_inv = store.update_investment(it.duplicate_of_id, upd, profile_id=target_pid)
+                    if target_inv:
+                        updated_investments += 1
+                else:
+                    target_inv = store.get_investment(it.duplicate_of_id, profile_id=target_pid)
+                    if target_inv:
+                        updated_investments += 1
+
+            if target_inv is None:
+                target_inv = store.create_investment(inv_payload)
+                created_inv_ids.append(target_inv.id)
+                created_investments += 1
+
+            txs = ext.get("transactions") or []
+            if txs:
+                for tx in txs:
+                    if not isinstance(tx, dict):
+                        continue
+                    tx_date = _to_date_obj(tx.get("date")) or date.today()
+                    qty = _to_float(tx.get("quantity"))
+                    price = _to_float(tx.get("price"))
+                    amt = _to_float(tx.get("amount"))
+                    if qty and price is not None:
+                        amt = round(float(qty) * float(price), 2)
+                    if not amt or amt <= 0:
+                        continue
+                    tx_type = _to_str(tx.get("type"), 30) or "buy"
+                    if tx_type not in TRANSACTION_TYPES:
+                        tx_type = "buy"
+                    created_tx = store.create_transaction(
+                        {
+                            "investment_id": target_inv.id,
+                            "type": tx_type,
+                            "date": tx_date,
+                            "quantity": qty,
+                            "price": price,
+                            "amount": amt,
+                            "fees": _to_float(tx.get("fees")) or 0.0,
+                            "notes": _to_str(tx.get("notes")) or "Smart Import",
+                            "import_batch_id": job_id,
+                        }
+                    )
+                    created_tx_ids.append(created_tx.id)
+                    created_transactions += 1
+            elif it.action == "create":
+                if cat == "stock_etf" and _to_float(ext.get("quantity")) and _to_float(ext.get("avg_buy_price")) is not None:
+                    qty = _to_float(ext["quantity"]) or 0.0
+                    pr = _to_float(ext["avg_buy_price"]) or 0.0
+                    if qty > 0:
+                        created_tx = store.create_transaction(
+                            {
+                                "investment_id": target_inv.id,
+                                "type": "buy",
+                                "date": _to_date_obj(ext.get("purchase_date")) or date.today(),
+                                "quantity": qty,
+                                "price": pr,
+                                "amount": round(qty * pr, 2),
+                                "fees": 0.0,
+                                "notes": "Smart Import opening position",
+                                "import_batch_id": job_id,
+                            }
+                        )
+                        created_tx_ids.append(created_tx.id)
+                        created_transactions += 1
+                elif cat == "mutual_fund" and _to_float(ext.get("invested_amount")):
+                    amt = _to_float(ext["invested_amount"]) or 0.0
+                    if amt > 0:
+                        created_tx = store.create_transaction(
+                            {
+                                "investment_id": target_inv.id,
+                                "type": "sip" if ext.get("sip_status") == "active" else "buy",
+                                "date": _to_date_obj(ext.get("sip_start_date")) or date.today(),
+                                "amount": amt,
+                                "fees": 0.0,
+                                "notes": "Smart Import",
+                                "import_batch_id": job_id,
+                            }
+                        )
+                        created_tx_ids.append(created_tx.id)
+                        created_transactions += 1
+                elif cat == "fd" and _to_float(ext.get("principal_amount")):
+                    amt = _to_float(ext["principal_amount"]) or 0.0
+                    if amt > 0:
+                        created_tx = store.create_transaction(
+                            {
+                                "investment_id": target_inv.id,
+                                "type": "deposit",
+                                "date": _to_date_obj(ext.get("start_date")) or date.today(),
+                                "amount": amt,
+                                "fees": 0.0,
+                                "notes": "Smart Import FD deposit",
+                                "import_batch_id": job_id,
+                            }
+                        )
+                        created_tx_ids.append(created_tx.id)
+                        created_transactions += 1
+
+            store.update_import_item(it.id, {"status": "imported"})
+    except HTTPException:
+        raise
+    except Exception:
+        req_id = getattr(request.state, "request_id", "-")
+        logger.exception("Smart Import commit failed [request_id=%s job_id=%s]", req_id, job_id)
+        for tx_id in reversed(created_tx_ids):
+            try:
+                store.delete_transaction(tx_id, profile_id=target_pid)
+            except Exception:
+                pass
+        for inv_id in reversed(created_inv_ids):
+            try:
+                store.delete_investment(inv_id, profile_id=target_pid)
+            except Exception:
+                pass
+        for item_id, prev_status in prev_item_statuses:
+            try:
+                store.update_import_item(item_id, {"status": prev_status})
+            except Exception:
+                pass
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": "We couldn't save these items. Nothing was imported. Please try again.",
+                "request_id": req_id,
+            },
+        )
 
     store.update_import_job(job_id, {"status": "imported"})
     shutil.rmtree(os.path.join(TEMP_ROOT, job_id), ignore_errors=True)
@@ -762,7 +804,7 @@ def undo_smart_import_batch(
             status_code=410,
             detail="The 24-hour undo window for this import has expired.",
         )
-    target_pid = (job.profile_id if job and job.profile_id else profile.id)
+    target_pid = (getattr(job, "profile_id", None) if job else None) or profile.id
     res = store.undo_import_batch(batch_id, profile_id=target_pid)
     if job:
         store.update_import_job(batch_id, {"status": "undone"})

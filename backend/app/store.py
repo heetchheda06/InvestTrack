@@ -1000,6 +1000,9 @@ class MongoStore:
             totp_pending_secret_enc=decrypt_field(doc.get("totp_pending_secret_enc")),
             totp_backup_codes_json=doc.get("totp_backup_codes_json"),
             pending_deletion_at=_to_dt(doc.get("pending_deletion_at")),
+            hide_amounts_auto_seconds=doc.get("hide_amounts_auto_seconds", 60),
+            pin_to_reveal_amounts=bool(doc.get("pin_to_reveal_amounts", False)),
+            also_hide_percentages=bool(doc.get("also_hide_percentages", False)),
             created_at=_to_dt(doc.get("created_at")),
             updated_at=_to_dt(doc.get("updated_at")),
         )
@@ -1009,6 +1012,8 @@ class MongoStore:
         return SimpleNamespace(
             id=doc["id"],
             investment_id=doc["investment_id"],
+            profile_id=doc.get("profile_id"),
+            import_batch_id=doc.get("import_batch_id"),
             type=doc["type"],
             date=_to_date(doc["date"]),
             quantity=doc.get("quantity"),
@@ -1907,6 +1912,7 @@ class MongoStore:
             SimpleNamespace(
                 id=d["id"],
                 job_id=d["job_id"],
+                profile_id=d.get("profile_id"),
                 category=d["category"],
                 confidence=d["confidence"],
                 status=d["status"],
@@ -1922,6 +1928,7 @@ class MongoStore:
         ]
         return SimpleNamespace(
             id=doc["id"],
+            profile_id=doc.get("profile_id"),
             status=doc["status"],
             file_names_json=doc["file_names_json"],
             summary_json=doc.get("summary_json"),
@@ -1968,6 +1975,7 @@ class MongoStore:
         return SimpleNamespace(
             id=d["id"],
             job_id=d["job_id"],
+            profile_id=d.get("profile_id"),
             category=d["category"],
             confidence=d["confidence"],
             status=d["status"],

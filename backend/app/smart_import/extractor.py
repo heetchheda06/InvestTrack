@@ -312,8 +312,8 @@ def _heuristic_extract_chunk(chunk: ParsedChunk) -> ExtractionResponse:
             invested = parse_indian_number(_pick(row, "invested", "principal", "deposit", "cost value", "amount"))
             curr_val = parse_indian_number(_pick(row, "current value", "current amount", "market value", "value"))
             rate = parse_indian_number(_pick(row, "rate", "interest"))
-            start_d = parse_flexible_date(_pick(row, "start date", "purchase date", "date", "open date"))
-            mat_d = parse_flexible_date(_pick(row, "maturity date", "expiry"))
+            start_d = parse_flexible_date(_pick(row, "start date", "purchase date", "comm dt", "commencement", "date", "open date"))
+            mat_d = parse_flexible_date(_pick(row, "maturity date", "last dt", "expiry"))
             mat_amt = parse_indian_number(_pick(row, "maturity amount", "maturity val"))
             folio = _pick(row, "folio")
             fd_num = _pick(row, "fd no", "fd number", "receipt")
@@ -324,6 +324,35 @@ def _heuristic_extract_chunk(chunk: ParsedChunk) -> ExtractionResponse:
             sip_amt = parse_indian_number(_pick(row, "sip amount", "sip"))
             sip_stat_raw = (_pick(row, "sip status") or "").lower()
             comp = (_pick(row, "compounding") or "").lower() or None
+
+            # Month-wise LIC premium grid support (Jan..Dec columns)
+            month_keys = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+            month_vals: list[float] = []
+            for mk in month_keys:
+                for rk, rv in row.items():
+                    rkl = str(rk).strip().lower()
+                    if rkl == mk or rkl.startswith(mk + " "):
+                        mv = parse_indian_number(str(rv)) if rv not in (None, "") else None
+                        if mv is not None and mv > 0:
+                            month_vals.append(mv)
+                        break
+            if month_vals:
+                if prem_amt is None:
+                    prem_amt = month_vals[0]
+                if not prem_freq:
+                    mc = len(month_vals)
+                    if mc >= 10:
+                        prem_freq = "monthly"
+                    elif mc >= 4:
+                        prem_freq = "quarterly"
+                    elif mc == 2:
+                        prem_freq = "half-yearly"
+                    else:
+                        prem_freq = "yearly"
+                if pol_num or sum_assured:
+                    cat = "lic"
+            if cat == "lic" and pol_num and sum_assured and prem_amt and prem_freq and start_d and mat_d:
+                conf = max(conf, 0.92)
 
             warnings: list[str] = []
             txs: list[ExtractedTransaction] = []
@@ -619,11 +648,13 @@ def _heuristic_classify_document(doc: ParsedDocument) -> ClassificationResult:
             reasoning_short="Looks like a retail or non-investment receipt.",
         )
 
-    if has_month_grid and ("lic" in combined or "policy" in combined or "premium" in combined):
+    if has_month_grid and any(
+        k in combined for k in ("lic", "policy", "premium", "sum assured", "p/t/b", "comm dt", "pay term")
+    ):
         return ClassificationResult(
             document_type="lic_premium_chart",
-            confidence=0.9,
-            reasoning_short="Month-wise grid with LIC/premium columns.",
+            confidence=0.92,
+            reasoning_short="Month-wise grid with LIC/policy/premium columns.",
         )
     if "contract note" in combined or ("brokerage" in combined and ("buy" in combined or "sell" in combined)):
         return ClassificationResult(
