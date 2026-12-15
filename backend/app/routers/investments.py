@@ -61,6 +61,8 @@ def _serialize_investment(inv) -> InvestmentResponse:
         sum_assured=inv.sum_assured,
         premium_amount=inv.premium_amount,
         premium_frequency=inv.premium_frequency,
+        premium_due_months_json=getattr(inv, "premium_due_months_json", None),
+        premium_due_day=getattr(inv, "premium_due_day", None),
         folio_number=getattr(inv, "folio_number", None),
         invested_amount=getattr(inv, "invested_amount", None),
         sip_status=getattr(inv, "sip_status", None),
@@ -318,6 +320,38 @@ def quick_update_value(
     if not updated:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
     return _serialize_investment(updated)
+
+
+@router.post("/{investment_id}/mark-premium-paid", response_model=InvestmentResponse)
+def mark_premium_paid(
+    investment_id: int,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
+    from ..calculations import compute_insurance_schedule, today_ist
+
+    inv = store.get_investment(investment_id, profile_id=profile.id)
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
+    if inv.asset_type != "lic":
+        raise HTTPException(status_code=400, detail="Only insurance policies support premium payments.")
+
+    sched = compute_insurance_schedule(inv, inv.transactions or [])
+    paid_date = sched["next_premium_due"] or today_ist()
+    due_map = sched["due_months"] or {}
+    amount = due_map.get(str(paid_date.month)) or inv.premium_amount or 0.0
+    store.create_transaction(
+        {
+            "investment_id": inv.id,
+            "type": "premium",
+            "date": paid_date,
+            "amount": round(float(amount), 2),
+            "fees": 0.0,
+            "notes": "Premium marked paid",
+        }
+    )
+    refreshed = store.get_investment(investment_id, profile_id=profile.id)
+    return _serialize_investment(refreshed)
 
 
 @router.delete("/{investment_id}", status_code=status.HTTP_204_NO_CONTENT)

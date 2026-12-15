@@ -100,6 +100,8 @@ def _ensure_sqlite_columns():
             "maturity_amount_is_manual": "BOOLEAN NOT NULL DEFAULT 0",
             "tds_note": "VARCHAR(500)",
             "import_batch_id": "VARCHAR(64)",
+            "premium_due_months_json": "TEXT",
+            "premium_due_day": "INTEGER",
         }
         for col_name, col_type in new_inv_cols.items():
             if col_name not in cols:

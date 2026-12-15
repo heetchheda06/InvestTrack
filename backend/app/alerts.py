@@ -5,9 +5,7 @@ from typing import Any, Iterable, Optional, Sequence
 
 from .calculations import (
     ASSET_TYPE_LABELS,
-    FREQUENCY_MONTHS,
     UNIT_BASED_ASSET_TYPES,
-    add_months,
     calculate_investment_metrics,
 )
 
@@ -128,61 +126,58 @@ def compute_alerts(
                         }
                     )
 
-        # 3. LIC premium due / overdue
-        freq = _get(inv, "premium_frequency")
-        if asset_type == "lic" and freq in FREQUENCY_MONTHS:
-            if maturity_date is None or maturity_date >= ref_date:
-                prem_txs = sorted(
-                    [tx for tx in txs if _get(tx, "type") == "premium"],
-                    key=lambda tx: (_get(tx, "date"), _get(tx, "id", 0) or 0),
-                )
-                base_date = (
-                    _get(prem_txs[-1], "date")
-                    if prem_txs
-                    else _get(inv, "start_date")
-                )
-                if base_date is not None:
-                    due_date = add_months(base_date, FREQUENCY_MONTHS[freq])
-                    days_until = (due_date - ref_date).days
-                    if days_until <= 90:
-                        alert_type = "lic_premium_due"
-                        if not is_suppressed(inv_id, alert_type):
-                            if days_until < 0:
-                                days_over = abs(days_until)
-                                severity = "critical"
-                                color = "red"
-                                msg = f"{name} premium overdue by {days_over} day{'s' if days_over != 1 else ''}."
-                            elif days_until == 0:
-                                severity = "high"
-                                color = "orange"
-                                msg = f"{name} premium due today."
-                            else:
-                                severity = "high" if days_until <= 30 else "medium"
-                                color = "orange" if days_until <= 30 else "yellow"
-                                msg = f"{name} premium due in {days_until} day{'s' if days_until != 1 else ''}."
+        # 3. Insurance / LIC premium due / overdue (uses unified compute_insurance_schedule)
+        if asset_type == "lic" and metrics.next_premium_due is not None:
+            due_date = metrics.next_premium_due
+            days_until = (due_date - ref_date).days
+            if days_until <= 90:
+                alert_type = "lic_premium_due"
+                if not is_suppressed(inv_id, alert_type):
+                    if days_until < 0:
+                        days_over = abs(days_until)
+                        severity = "critical"
+                        color = "red"
+                        msg = f"{name} premium overdue by {days_over} day{'s' if days_over != 1 else ''}."
+                    elif days_until == 0:
+                        severity = "high"
+                        color = "orange"
+                        msg = f"{name} premium due today."
+                    else:
+                        severity = "high" if days_until <= 30 else "medium"
+                        color = "orange" if days_until <= 30 else "yellow"
+                        msg = f"{name} premium due in {days_until} day{'s' if days_until != 1 else ''}."
 
-                            est_amount = _get(inv, "premium_amount")
-                            if est_amount is None and prem_txs:
-                                est_amount = _get(prem_txs[-1], "amount")
+                    est_amount = None
+                    if metrics.premium_due_months and str(due_date.month) in metrics.premium_due_months:
+                        est_amount = metrics.premium_due_months[str(due_date.month)]
+                    if est_amount is None:
+                        est_amount = _get(inv, "premium_amount")
+                    if est_amount is None:
+                        prem_txs = sorted(
+                            [tx for tx in txs if _get(tx, "type") == "premium"],
+                            key=lambda tx: (_get(tx, "date"), _get(tx, "id", 0) or 0),
+                        )
+                        if prem_txs:
+                            est_amount = _get(prem_txs[-1], "amount")
 
-                            alerts.append(
-                                {
-                                    "investment_id": inv_id,
-                                    "investment_name": name,
-                                    "asset_type": asset_type,
-                                    "asset_type_label": ASSET_TYPE_LABELS.get(asset_type, asset_type),
-                                    "alert_type": alert_type,
-                                    "alert_type_label": ALERT_TYPE_LABELS[alert_type],
-                                    "severity": severity,
-                                    "color": color,
-                                    "message": msg,
-                                    "date": due_date.isoformat(),
-                                    "days_delta": days_until,
-                                    "suggested_amount": round(float(est_amount), 2)
-                                    if est_amount is not None
-                                    else None,
-                                }
-                            )
+                    alerts.append(
+                        {
+                            "investment_id": inv_id,
+                            "investment_name": name,
+                            "asset_type": asset_type,
+                            "asset_type_label": ASSET_TYPE_LABELS.get(asset_type, asset_type),
+                            "alert_type": alert_type,
+                            "alert_type_label": ALERT_TYPE_LABELS[alert_type],
+                            "severity": severity,
+                            "color": color,
+                            "message": msg,
+                            "date": due_date.isoformat(),
+                            "days_delta": days_until,
+                            "suggested_amount": round(float(est_amount), 2)
+                            if est_amount is not None
+                            else None,
+                        }
+                    )
 
         # 4. Stale price / value (> 30 days since last update)
         if asset_type in UNIT_BASED_ASSET_TYPES or asset_type in ("other", "lic"):
@@ -191,6 +186,8 @@ def compute_alerts(
                 updated_d = (
                     updated_at.date()
                     if isinstance(updated_at, datetime)
+                    else date.fromisoformat(updated_at[:10])
+                    if isinstance(updated_at, str)
                     else updated_at
                 )
                 days_stale = (ref_date - updated_d).days

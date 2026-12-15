@@ -79,6 +79,7 @@ def _cleanup_old_temp_dirs() -> None:
 
 
 _USER_LAYOUT_HINTS: dict[int, dict[str, str]] = {}
+_USER_COLUMN_MAPPINGS: dict[int, dict[str, dict[str, str]]] = {}
 
 
 def _get_bg_store(db_bind=None):
@@ -100,6 +101,7 @@ def _process_job_files(
     db_bind=None,
     user_id: Optional[int] = None,
     forced_types: Optional[dict[str, str]] = None,
+    column_mappings: Optional[dict[str, dict[str, str]]] = None,
 ) -> None:
     store, db = _get_bg_store(db_bind=db_bind)
     keep_temp = False
@@ -162,11 +164,14 @@ def _process_job_files(
 
         store.update_import_job(job_id, {"status": "categorising"})
         hints = _USER_LAYOUT_HINTS.get(user_id or 0)
+        saved_col_maps = _USER_COLUMN_MAPPINGS.get(user_id or 0, {})
+        eff_col_maps = {**saved_col_maps, **(column_mappings or {})}
         items_data, summary = extract_documents(
             parsed_docs,
             existing_invs,
             forced_types=forced_types,
             user_layout_hints=hints,
+            column_mappings=eff_col_maps,
         )
 
         # Keep temp dir briefly (max 1h) only if user might re-classify, deleted on commit or 1h cleanup
@@ -431,6 +436,54 @@ def reclassify_job_file(
     return _serialize_job(updated)
 
 
+class RemapColumnsRequest(BaseModel):
+    file_name: str
+    layout_signature: Optional[str] = None
+    mapping: dict[str, str]
+
+
+@router.post("/jobs/{job_id}/remap-columns")
+def remap_job_columns(
+    job_id: str,
+    payload: RemapColumnsRequest,
+    user=Depends(get_current_user),
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
+    job = store.get_import_job(job_id, profile_id=profile.id) or store.get_import_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Import job not found.")
+
+    user_maps = _USER_COLUMN_MAPPINGS.setdefault(user.id, {})
+    if payload.layout_signature:
+        user_maps[payload.layout_signature] = payload.mapping
+    user_maps[payload.file_name] = payload.mapping
+
+    temp_dir = os.path.join(TEMP_ROOT, job_id)
+    if os.path.isdir(temp_dir):
+        orig_files = json.loads(job.file_names_json or "[]")
+        disk_files = sorted(os.listdir(temp_dir))
+        file_records = []
+        for idx, fname_disk in enumerate(disk_files):
+            meta = orig_files[idx] if idx < len(orig_files) else {"name": fname_disk, "size": 0}
+            file_records.append(
+                {"name": meta["name"], "size": meta.get("size", 0), "temp_path": os.path.join(temp_dir, fname_disk)}
+            )
+        db_bind = store.db.get_bind() if isinstance(store, SQLStore) else None
+        _process_job_files(
+            job_id,
+            temp_dir,
+            file_records,
+            db_bind=db_bind,
+            user_id=user.id,
+            column_mappings={payload.file_name: payload.mapping},
+        )
+    if isinstance(store, SQLStore):
+        store.db.expire_all()
+    updated = store.get_import_job(job_id, profile_id=profile.id) or store.get_import_job(job_id)
+    return _serialize_job(updated)
+
+
 class UpdateImportItemRequest(BaseModel):
     category: Optional[str] = None
     action: Optional[str] = None
@@ -625,11 +678,14 @@ def commit_import_job(
                     }
                 )
             elif cat == "lic":
+                due_months = ext.get("premium_due_months")
                 inv_payload.update(
                     {
                         "policy_number": _to_str(ext.get("policy_number"), 80),
                         "premium_amount": _to_float(ext.get("premium_amount")),
                         "premium_frequency": _to_str(ext.get("premium_frequency"), 30) or "yearly",
+                        "premium_due_months_json": json.dumps(due_months) if isinstance(due_months, dict) and due_months else None,
+                        "premium_due_day": _to_int(ext.get("premium_due_day")),
                         "sum_assured": _to_float(ext.get("sum_assured")),
                         "start_date": _to_date_obj(ext.get("start_date")),
                         "maturity_date": _to_date_obj(ext.get("maturity_date")),

@@ -140,18 +140,22 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [showAdd, setShowAdd] = useState(false);
+  const [premScope, setPremScope] = useState("profile");
+  const [premCalendar, setPremCalendar] = useState(null);
   const rootRef = useRef(null);
 
-  const loadSummary = async () => {
+  const loadSummary = async (scopeOverride = premScope) => {
     setLoading(true);
     setError("");
     try {
-      const [res, alertsRes] = await Promise.all([
+      const [res, alertsRes, calRes] = await Promise.all([
         api.getPortfolioSummary(),
         api.getAlerts(),
+        api.getPremiumCalendar(scopeOverride).catch(() => null),
       ]);
       setData(res);
       setActiveAlerts(alertsRes.alerts || []);
+      if (calRes) setPremCalendar(calRes);
 
       if (
         res?.summary?.current_value >= 1_000_000 &&
@@ -254,7 +258,72 @@ export default function Dashboard() {
             <Plus size={16} /> Add Your First Investment
           </button>
         </div>
-        <LazyPortfolio3DSection
+        {/* 12-Month Premium Calendar */}
+      {premCalendar && premCalendar.policy_count > 0 && (
+        <div className="card gsap-reveal" style={{ marginBottom: "1.5rem" }}>
+          <div className="card-title" style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "0.75rem" }}>
+            <span>
+              Premium Calendar · Yearly: <Amount value={premCalendar.yearly_total} />
+            </span>
+            <div className="segmented-control" role="radiogroup" aria-label="Premium calendar scope">
+              <button
+                type="button"
+                className={`segmented-btn ${premScope === "profile" ? "active" : ""}`}
+                onClick={() => {
+                  setPremScope("profile");
+                  api.getPremiumCalendar("profile").then(setPremCalendar).catch(() => {});
+                }}
+              >
+                Active member
+              </button>
+              <button
+                type="button"
+                className={`segmented-btn ${premScope === "family" ? "active" : ""}`}
+                onClick={() => {
+                  setPremScope("family");
+                  api.getPremiumCalendar("family").then(setPremCalendar).catch(() => {});
+                }}
+              >
+                Whole family
+              </button>
+            </div>
+          </div>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(92px, 1fr))",
+              gap: "0.6rem",
+            }}
+          >
+            {premCalendar.months.map((m) => (
+              <div
+                key={m.month}
+                style={{
+                  padding: "0.6rem 0.65rem",
+                  borderRadius: "var(--radius-sm)",
+                  background: m.total > 0 ? "var(--surface-2)" : "transparent",
+                  border: m.total > 0 ? "1px solid var(--border)" : "1px dashed var(--border)",
+                  textAlign: "center",
+                }}
+              >
+                <div className="text-muted" style={{ fontSize: "0.75rem", fontWeight: 700 }}>
+                  {m.label}
+                </div>
+                <div className="tabular-nums" style={{ fontWeight: 700, fontSize: "0.88rem", marginTop: 4 }}>
+                  {m.total > 0 ? <Amount value={m.total} /> : "—"}
+                </div>
+                {m.policies.length > 0 && (
+                  <div className="text-muted" style={{ fontSize: "0.7rem", marginTop: 2 }}>
+                    {m.policies.length} {m.policies.length === 1 ? "policy" : "policies"}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <LazyPortfolio3DSection
         summary={summary}
         allocation={allocation}
         gainers={top_gainers}
@@ -822,6 +891,71 @@ export default function Dashboard() {
           )}
         </div>
       </div>
+
+      {/* 12-Month Premium Calendar */}
+      {premCalendar && premCalendar.policy_count > 0 && (
+        <div className="card gsap-reveal" style={{ marginBottom: "1.5rem" }}>
+          <div className="card-title" style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "0.75rem" }}>
+            <span>
+              Premium Calendar · Yearly: <Amount value={premCalendar.yearly_total} />
+            </span>
+            <div className="segmented-control" role="radiogroup" aria-label="Premium calendar scope">
+              <button
+                type="button"
+                className={`segmented-btn ${premScope === "profile" ? "active" : ""}`}
+                onClick={() => {
+                  setPremScope("profile");
+                  api.getPremiumCalendar("profile").then(setPremCalendar).catch(() => {});
+                }}
+              >
+                Active member
+              </button>
+              <button
+                type="button"
+                className={`segmented-btn ${premScope === "family" ? "active" : ""}`}
+                onClick={() => {
+                  setPremScope("family");
+                  api.getPremiumCalendar("family").then(setPremCalendar).catch(() => {});
+                }}
+              >
+                Whole family
+              </button>
+            </div>
+          </div>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(92px, 1fr))",
+              gap: "0.6rem",
+            }}
+          >
+            {premCalendar.months.map((m) => (
+              <div
+                key={m.month}
+                style={{
+                  padding: "0.6rem 0.65rem",
+                  borderRadius: "var(--radius-sm)",
+                  background: m.total > 0 ? "var(--surface-2)" : "transparent",
+                  border: m.total > 0 ? "1px solid var(--border)" : "1px dashed var(--border)",
+                  textAlign: "center",
+                }}
+              >
+                <div className="text-muted" style={{ fontSize: "0.75rem", fontWeight: 700 }}>
+                  {m.label}
+                </div>
+                <div className="tabular-nums" style={{ fontWeight: 700, fontSize: "0.88rem", marginTop: 4 }}>
+                  {m.total > 0 ? <Amount value={m.total} /> : "—"}
+                </div>
+                {m.policies.length > 0 && (
+                  <div className="text-muted" style={{ fontSize: "0.7rem", marginTop: 2 }}>
+                    {m.policies.length} {m.policies.length === 1 ? "policy" : "policies"}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <LazyPortfolio3DSection
         summary={summary}

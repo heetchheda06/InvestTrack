@@ -532,4 +532,5 @@ export const PREMIUM_FREQUENCIES = [
   { value: "half-yearly", label: "Half-Yearly" },
   { value: "yearly", label: "Yearly" },
   { value: "single", label: "Single Premium" },
+  { value: "custom", label: "Custom Months" },
 ];

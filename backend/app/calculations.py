@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import calendar
+import json
 import math
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Iterable, Optional, Sequence
 
@@ -52,10 +53,129 @@ class InvestmentMetrics:
     xirr: Optional[float]
     xirr_is_approximate: bool = False
     next_premium_due: Optional[date] = None
+    premium_due_months: Optional[dict[str, float]] = None
+    premium_due_day: Optional[int] = None
+    premium_per_year: Optional[float] = None
+    premiums_remaining: Optional[int] = None
     next_sip_date: Optional[date] = None
     fd_maturity_amount: Optional[float] = None
     fd_interest_earned: Optional[float] = None
     fd_effective_yield: Optional[float] = None
+
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def today_ist() -> date:
+    return datetime.now(IST).date()
+
+
+def compute_insurance_schedule(
+    investment: Any,
+    transactions: Iterable[Any] = (),
+    as_of_date: Optional[date] = None,
+) -> dict[str, Any]:
+    """Compute due months, due day, yearly premium, next due date (IST), and remaining count."""
+    ref_date = as_of_date or today_ist()
+    freq = (_get(investment, "premium_frequency") or "").lower()
+    start_d = _get(investment, "start_date")
+    maturity_d = _get(investment, "maturity_date")
+    prem_amt = _get(investment, "premium_amount")
+    due_day = _get(investment, "premium_due_day") or (start_d.day if start_d else 1)
+    due_day = max(1, min(31, int(due_day)))
+
+    raw_json = _get(investment, "premium_due_months_json")
+    due_months_map: dict[int, float] = {}
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
+            if isinstance(parsed, dict):
+                for k, v in parsed.items():
+                    m = int(k)
+                    if 1 <= m <= 12:
+                        due_months_map[m] = float(v) if v is not None else float(prem_amt or 0.0)
+            elif isinstance(parsed, list):
+                for k in parsed:
+                    m = int(k)
+                    if 1 <= m <= 12:
+                        due_months_map[m] = float(prem_amt or 0.0)
+        except Exception:
+            due_months_map = {}
+
+    if not due_months_map and freq in FREQUENCY_MONTHS and start_d is not None:
+        if prem_amt is None or float(prem_amt) > 0:
+            step = FREQUENCY_MONTHS[freq]
+            if step > 0:
+                cur_m = start_d.month
+                for _ in range(12 // max(1, step)):
+                    m = ((cur_m - 1) % 12) + 1
+                    due_months_map[m] = float(prem_amt or 0.0)
+                    cur_m += step
+
+    if freq == "single" or (prem_amt is not None and float(prem_amt) == 0 and not due_months_map):
+        return {
+            "due_months": {},
+            "due_day": due_day,
+            "premium_per_year": 0.0,
+            "next_premium_due": None,
+            "premiums_remaining": 0,
+        }
+
+    prem_per_year = round(sum(due_months_map.values()), 2) if due_months_map else None
+
+    next_due: Optional[date] = None
+    remaining: Optional[int] = None
+    if due_months_map and (maturity_d is None or maturity_d >= ref_date):
+        prem_dates = sorted(
+            _get(tx, "date")
+            for tx in transactions
+            if _get(tx, "type") == "premium" and _get(tx, "date") is not None
+        )
+        # Imported policies without payment history are assumed paid up to date (>= ref_date).
+        search_from = ref_date
+        if prem_dates:
+            last_paid = prem_dates[-1]
+            if last_paid >= ref_date:
+                search_from = last_paid + timedelta(days=1)
+
+        y, m = search_from.year, search_from.month
+        for _ in range(36):
+            if m in due_months_map:
+                last_dom = calendar.monthrange(y, m)[1]
+                cand = date(y, m, min(due_day, last_dom))
+                if cand >= search_from and (start_d is None or cand >= start_d):
+                    if maturity_d is None or cand <= maturity_d:
+                        next_due = cand
+                    break
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+
+        if next_due is not None and maturity_d is not None:
+            cnt = 0
+            cy, cm = next_due.year, next_due.month
+            for _ in range(1200):
+                if cm in due_months_map:
+                    last_dom = calendar.monthrange(cy, cm)[1]
+                    cand = date(cy, cm, min(due_day, last_dom))
+                    if cand >= next_due:
+                        if cand > maturity_d:
+                            break
+                        cnt += 1
+                cm += 1
+                if cm > 12:
+                    cm = 1
+                    cy += 1
+            remaining = cnt
+
+    return {
+        "due_months": {str(k): round(v, 2) for k, v in sorted(due_months_map.items())},
+        "due_day": due_day,
+        "premium_per_year": prem_per_year,
+        "next_premium_due": next_due,
+        "premiums_remaining": remaining,
+    }
 
 
 def add_months(d: date, months: int) -> date:
@@ -716,18 +836,19 @@ def calculate_investment_metrics(
             xirr_flows.append((ref_date, current_value))
         xirr_val = calculate_xirr(xirr_flows, as_of_date=ref_date)
 
-    # Next LIC premium due date
+    # Next Insurance premium due date & schedule
     next_premium_due: Optional[date] = None
-    freq = _get(investment, "premium_frequency")
-    maturity_d = _get(investment, "maturity_date")
-    if asset_type == "lic" and freq in FREQUENCY_MONTHS:
-        if maturity_d is None or maturity_d >= ref_date:
-            prem_dates = [
-                _get(tx, "date") for tx in sorted_txs if _get(tx, "type") == "premium"
-            ]
-            base_date = prem_dates[-1] if prem_dates else _get(investment, "start_date")
-            if base_date is not None:
-                next_premium_due = add_months(base_date, FREQUENCY_MONTHS[freq])
+    premium_due_months: Optional[dict[str, float]] = None
+    premium_due_day: Optional[int] = None
+    premium_per_year: Optional[float] = None
+    premiums_remaining: Optional[int] = None
+    if asset_type == "lic":
+        sched = compute_insurance_schedule(investment, sorted_txs, as_of_date=ref_date)
+        next_premium_due = sched["next_premium_due"]
+        premium_due_months = sched["due_months"] or None
+        premium_due_day = sched["due_day"]
+        premium_per_year = sched["premium_per_year"]
+        premiums_remaining = sched["premiums_remaining"]
 
     return InvestmentMetrics(
         investment_id=inv_id,
@@ -744,6 +865,10 @@ def calculate_investment_metrics(
         xirr=xirr_val,
         xirr_is_approximate=xirr_is_approximate,
         next_premium_due=next_premium_due,
+        premium_due_months=premium_due_months,
+        premium_due_day=premium_due_day,
+        premium_per_year=premium_per_year,
+        premiums_remaining=premiums_remaining,
         next_sip_date=next_sip_date,
         fd_maturity_amount=fd_maturity_amount,
         fd_interest_earned=fd_interest_earned,

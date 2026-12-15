@@ -433,6 +433,10 @@ export const api = {
     const query = qs.toString();
     return request(`/portfolio/summary${query ? `?${query}` : ""}`);
   },
+  getPremiumCalendar: (scope = "profile") =>
+    request(`/portfolio/premium-calendar?scope=${encodeURIComponent(scope)}`),
+  markPremiumPaid: (id) =>
+    request(`/investments/${id}/mark-premium-paid`, { method: "POST" }),
 
   ackNotice: (id) =>
     request(`/portfolio/notices/${id}/ack`, { method: "POST" }),
@@ -527,6 +531,16 @@ export const api = {
   },
   getSmartImportJob: (jobId) => request(`/smart-import/jobs/${jobId}`),
   getSmartImportDocTypes: () => request("/smart-import/document-types"),
+  remapSmartImportColumns: (jobId, fileName, layoutSignature, mapping) =>
+    request(`/smart-import/jobs/${jobId}/remap-columns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        file_name: fileName,
+        layout_signature: layoutSignature || null,
+        mapping,
+      }),
+    }),
   reclassifySmartImportFile: (jobId, fileName, documentType) =>
     request(`/smart-import/jobs/${jobId}/reclassify`, {
       method: "POST",

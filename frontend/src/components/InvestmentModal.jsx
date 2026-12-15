@@ -153,6 +153,8 @@ const EMPTY_FORM = {
   sum_assured: "",
   premium_amount: "",
   premium_frequency: "yearly",
+  premium_due_months: {},
+  premium_due_day: "",
   status: "active",
   notes: "",
 };
@@ -255,6 +257,14 @@ export default function InvestmentModal({
         sum_assured: initial.sum_assured ?? "",
         premium_amount: initial.premium_amount ?? "",
         premium_frequency: initial.premium_frequency || "yearly",
+        premium_due_months: (() => {
+          if (initial.metrics?.premium_due_months) return initial.metrics.premium_due_months;
+          if (initial.premium_due_months_json) {
+            try { return JSON.parse(initial.premium_due_months_json); } catch { return {}; }
+          }
+          return {};
+        })(),
+        premium_due_day: initial.premium_due_day ?? initial.metrics?.premium_due_day ?? "",
         status: initial.status || "active",
         notes: initial.notes || "",
       });
@@ -540,6 +550,11 @@ export default function InvestmentModal({
       sum_assured: isLIC ? toNumOrNull(form.sum_assured) : null,
       premium_amount: isLIC ? toNumOrNull(form.premium_amount) : null,
       premium_frequency: isLIC ? form.premium_frequency || null : null,
+      premium_due_months_json:
+        isLIC && form.premium_due_months && Object.keys(form.premium_due_months).length > 0
+          ? JSON.stringify(form.premium_due_months)
+          : null,
+      premium_due_day: isLIC ? toNumOrNull(form.premium_due_day) : null,
       status: isStock
         ? newQty <= 0
           ? "closed"
@@ -1562,6 +1577,49 @@ export default function InvestmentModal({
                       </option>
                     ))}
                   </select>
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Due Day of Month (1–31)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min="1"
+                    max="31"
+                    placeholder="e.g. 15"
+                    value={form.premium_due_day}
+                    onChange={(e) => handleChange("premium_due_day", e.target.value)}
+                  />
+                </div>
+                <div className="form-group full">
+                  <label className="form-label">Due Months (tap to toggle)</label>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
+                    {[
+                      ["1", "Jan"], ["2", "Feb"], ["3", "Mar"], ["4", "Apr"],
+                      ["5", "May"], ["6", "Jun"], ["7", "Jul"], ["8", "Aug"],
+                      ["9", "Sep"], ["10", "Oct"], ["11", "Nov"], ["12", "Dec"],
+                    ].map(([mKey, mLabel]) => {
+                      const active = Object.prototype.hasOwnProperty.call(
+                        form.premium_due_months || {},
+                        mKey
+                      );
+                      return (
+                        <button
+                          key={mKey}
+                          type="button"
+                          className={`asset-tab ${active ? "active" : ""}`}
+                          style={{ padding: "0.3rem 0.65rem", fontSize: "0.8rem" }}
+                          onClick={() => {
+                            const cur = { ...(form.premium_due_months || {}) };
+                            if (active) delete cur[mKey];
+                            else cur[mKey] = Number(form.premium_amount || 0);
+                            handleChange("premium_due_months", cur);
+                          }}
+                        >
+                          {mLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
                 <div className="form-group">
                   <label className="form-label">Sum Assured (₹)</label>

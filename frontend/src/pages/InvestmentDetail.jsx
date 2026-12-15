@@ -398,6 +398,77 @@ export default function InvestmentDetail() {
                 <strong style={{ textTransform: "capitalize" }}>{inv.premium_frequency}</strong>
               </div>
             )}
+            {inv.asset_type === "lic" && (
+              <div style={{ gridColumn: "1 / -1", display: "flex", flexDirection: "column", gap: "0.55rem", paddingTop: "0.35rem" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", alignItems: "center" }}>
+                  <div>
+                    <span className="text-muted">Next Due Date:</span>{" "}
+                    <strong>{m.next_premium_due ? formatDate(m.next_premium_due) : "—"}</strong>
+                  </div>
+                  {m.premium_due_day && (
+                    <div>
+                      <span className="text-muted">Due Day:</span>{" "}
+                      <strong>{m.premium_due_day}</strong>
+                    </div>
+                  )}
+                  {m.premium_per_year !== null && m.premium_per_year !== undefined && (
+                    <div>
+                      <span className="text-muted">Premium Per Year:</span>{" "}
+                      <strong><Amount value={m.premium_per_year} /></strong>
+                    </div>
+                  )}
+                  {m.premiums_remaining !== null && m.premiums_remaining !== undefined && (
+                    <div>
+                      <span className="text-muted">Premiums Remaining:</span>{" "}
+                      <strong>{m.premiums_remaining}</strong>
+                    </div>
+                  )}
+                  {m.next_premium_due && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={async () => {
+                        try {
+                          await api.markPremiumPaid(inv.id);
+                          showToast("Premium marked paid.");
+                          loadDetail();
+                          window.dispatchEvent(new Event("investtrack:alerts-updated"));
+                        } catch (err) {
+                          showToast(err.message, "error");
+                        }
+                      }}
+                    >
+                      <Check size={14} /> Mark premium paid
+                    </button>
+                  )}
+                </div>
+                {m.premium_due_months && Object.keys(m.premium_due_months).length > 0 ? (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center" }}>
+                    <span className="text-muted" style={{ fontSize: "0.82rem", marginRight: 4 }}>
+                      Due Months:
+                    </span>
+                    {Object.entries(m.premium_due_months).map(([mKey, amt]) => {
+                      const labels = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                      return (
+                        <span key={mKey} className="badge badge-neutral" style={{ fontSize: "0.78rem" }}>
+                          {labels[Number(mKey)] || mKey}: <Amount value={amt} />
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setEditOpen(true)}
+                    >
+                      <Plus size={14} /> Add premium months
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             {inv.tds_note && (
               <div style={{ gridColumn: "1 / -1" }}>
                 <span className="text-muted">TDS / Senior Citizen Note:</span> {inv.tds_note}

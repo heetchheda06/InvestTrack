@@ -175,6 +175,57 @@ def _decode_text(data: bytes) -> str:
     raise UnreadableFileError("Unable to decode text file encoding.")
 
 
+_HEADER_KEYWORDS = (
+    "policy", "pol", "name", "holder", "assured", "sum assured", "cover", "plan",
+    "product", "comm", "doc", "start", "last dt", "maturity", "pay term", "mode",
+    "freq", "frequency", "premium", "instalment", "installment", "due", "insurer",
+    "symbol", "isin", "qty", "quantity", "price", "nav", "folio", "sip", "principal",
+    "rate", "interest", "amount", "date", "sr", "no",
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+    "january", "february", "march", "april", "june", "july", "august", "september",
+    "october", "november", "december",
+)
+
+
+def _score_header_row(vals: list[str]) -> int:
+    distinct = {v.strip().lower() for v in vals if v and v.strip()}
+    if len(distinct) < 2:
+        return -1
+    score = len(distinct)
+    for cell in distinct:
+        if any(kw in cell for kw in _HEADER_KEYWORDS):
+            score += 4
+        clean_num = cell.replace(".", "")
+        if clean_num.isdigit() and not (1 <= int(clean_num) <= 12):
+            score -= 2
+    return score
+
+
+def _find_header_index(rows: list[tuple[int, list[str]]]) -> int:
+    best_idx = 0
+    best_score = -999
+    for i, (_, vals) in enumerate(rows[:25]):
+        sc = _score_header_row(vals)
+        if sc > best_score:
+            best_score = sc
+            best_idx = i
+    return best_idx
+
+
+def _maybe_transpose_block(block: list[tuple[int, list[str]]]) -> list[tuple[int, list[str]]]:
+    """If month names appear as rows in col 0 (transposed schedule), transpose into standard columns."""
+    if len(block) < 4:
+        return block
+    first_col = [vals[0].strip().lower() if vals else "" for _, vals in block]
+    month_row_hits = sum(1 for c in first_col if c in _MONTH_NAMES)
+    if month_row_hits >= 4:
+        max_c = max(len(vals) for _, vals in block)
+        padded = [vals + [""] * (max_c - len(vals)) for _, vals in block]
+        transposed = [[padded[r][c] for r in range(len(padded))] for c in range(max_c)]
+        return [(idx + 1, row) for idx, row in enumerate(transposed) if any(v.strip() for v in row)]
+    return block
+
+
 def _parse_csv(filename: str, data: bytes) -> ParsedDocument:
     text = _decode_text(data)
     lines = text.splitlines()
@@ -187,17 +238,16 @@ def _parse_csv(filename: str, data: bytes) -> ParsedDocument:
     if not non_empty:
         raise UnreadableFileError(f"CSV '{filename}' has no data rows.")
 
-    # Detect header row (first row with >= 2 non-empty cells)
-    header_idx = 0
-    for i, (_, r) in enumerate(non_empty):
-        if sum(1 for c in r if c) >= 2:
-            header_idx = i
-            break
+    non_empty = _maybe_transpose_block(non_empty)
+    header_idx = _find_header_index(non_empty)
 
     headers = [c or f"col_{j+1}" for j, c in enumerate(non_empty[header_idx][1])]
+    lower_headers = [h.strip().lower() for h in headers]
     structured = []
     snippet_lines = [" | ".join(headers)]
     for row_num, r in non_empty[header_idx + 1 :]:
+        if [c.strip().lower() for c in r[: len(headers)]] == lower_headers:
+            continue
         row_dict = {
             headers[j]: (r[j] if j < len(r) else "")
             for j in range(len(headers))
@@ -211,6 +261,7 @@ def _parse_csv(filename: str, data: bytes) -> ParsedDocument:
         location="CSV",
         text=mask_sensitive_text("\n".join(snippet_lines)),
         structured_rows=structured,
+        layout=_detect_chunk_layout(headers),
     )
     return ParsedDocument(file_name=filename, file_type="csv", chunks=[chunk])
 
@@ -266,17 +317,17 @@ def _parse_excel(filename: str, data: bytes, ext: str) -> ParsedDocument:
                         )
                     )
                     continue
-                header_pos = 0
-                for i, (_, vals) in enumerate(block):
-                    if sum(1 for v in vals if v) >= 2:
-                        header_pos = i
-                        break
+                block = _maybe_transpose_block(block)
+                header_pos = _find_header_index(block)
                 headers = [
                     v or f"col_{j+1}" for j, v in enumerate(block[header_pos][1])
                 ]
+                lower_headers = [h.strip().lower() for h in headers]
                 structured = []
                 lines = [" | ".join(headers)]
                 for r_num, vals in block[header_pos + 1 :]:
+                    if [c.strip().lower() for c in vals[: len(headers)]] == lower_headers:
+                        continue
                     row_dict = {
                         headers[j]: (vals[j] if j < len(vals) else "")
                         for j in range(len(headers))
@@ -290,6 +341,7 @@ def _parse_excel(filename: str, data: bytes, ext: str) -> ParsedDocument:
                         location=f"Sheet '{sheet_name}'" + (f" (Table {b_idx+1})" if len(blocks) > 1 else ""),
                         text=mask_sensitive_text("\n".join(lines)),
                         structured_rows=structured,
+                        layout=_detect_chunk_layout(headers),
                     )
                 )
     else:
@@ -475,7 +527,8 @@ _MONTH_NAMES = {
 
 def _detect_chunk_layout(headers: list[str]) -> str:
     month_hits = sum(1 for h in headers if h.strip().lower() in _MONTH_NAMES)
-    return "month_grid" if month_hits >= 3 else "table"
+    num_month_hits = sum(1 for h in headers if h.strip() in {str(i) for i in range(1, 13)})
+    return "month_grid" if (month_hits >= 3 or num_month_hits >= 6) else "table"
 
 
 def _compute_layout_signature(doc: ParsedDocument) -> str:

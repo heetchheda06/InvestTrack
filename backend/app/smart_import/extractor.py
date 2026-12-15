@@ -117,10 +117,12 @@ class ExtractedInvestmentItem(BaseModel):
     maturity_amount: Optional[float] = None
     compounding_frequency: Optional[str] = None
     tds_note: Optional[str] = None
-    # LIC fields
+    # Insurance / LIC fields
     policy_number: Optional[str] = None
     premium_amount: Optional[float] = None
     premium_frequency: Optional[str] = None
+    premium_due_months: Optional[dict[str, float]] = None
+    premium_due_day: Optional[int] = None
     sum_assured: Optional[float] = None
     # Metadata
     transactions: list[ExtractedTransaction] = Field(default_factory=list)
@@ -163,7 +165,7 @@ def parse_indian_number(val: Any) -> Optional[float]:
 
 
 def parse_flexible_date(val: Any) -> Optional[str]:
-    """Parse DD/MM/YYYY, DD-MMM-YY, DD-MMM-YYYY, YYYY-MM-DD into YYYY-MM-DD."""
+    """Parse DD/MM/YYYY, DD.MM.YYYY, DD-MMM-YY, '21st Apr 2012', YYYY-MM-DD into YYYY-MM-DD."""
     if val is None:
         return None
     if isinstance(val, (date, datetime)):
@@ -171,11 +173,14 @@ def parse_flexible_date(val: Any) -> Optional[str]:
     s = str(val).strip()
     if not s:
         return None
+    s = re.sub(r"\b(\d{1,2})(?:st|nd|rd|th)\b", r"\1", s, flags=re.IGNORECASE)
     for fmt in (
         "%Y-%m-%d",
         "%d/%m/%Y",
+        "%d.%m.%Y",
         "%d-%m-%Y",
         "%d-%m-%y",
+        "%d.%m.%y",
         "%d-%b-%Y",
         "%d-%b-%y",
         "%d %b %Y",
@@ -273,30 +278,188 @@ def _pick(row: dict[str, Any], *keys: str) -> Optional[str]:
     return None
 
 
-def _heuristic_extract_chunk(chunk: ParsedChunk) -> ExtractionResponse:
+_MONTH_COL_ALIASES = {
+    "jan": "1", "january": "1",
+    "feb": "2", "february": "2",
+    "mar": "3", "march": "3",
+    "apr": "4", "april": "4",
+    "may": "5",
+    "jun": "6", "june": "6",
+    "jul": "7", "july": "7",
+    "aug": "8", "august": "8",
+    "sep": "9", "sept": "9", "september": "9",
+    "oct": "10", "october": "10",
+    "nov": "11", "november": "11",
+    "dec": "12", "december": "12",
+}
+
+
+def _normalize_premium_frequency(raw: Optional[str]) -> Optional[str]:
+    if not raw:
+        return None
+    s = raw.strip().lower()
+    if not s:
+        return None
+    if any(k in s for k in ("paid-up", "paid up", "paidup", "completed")):
+        return "single"
+    if s in ("m", "mly", "monthly") or "month" in s:
+        return "monthly"
+    if s in ("q", "qly", "qtrly", "quarterly") or "quarter" in s:
+        return "quarterly"
+    if s in ("h", "hy", "hly", "half-yearly", "half yearly", "semi-annual") or "half" in s:
+        return "half-yearly"
+    if s in ("y", "yly", "yearly", "annual", "ann") or "year" in s or "annual" in s:
+        return "yearly"
+    if s in ("sp", "s", "single", "single premium") or "single" in s:
+        return "single"
+    # P/T/B style like "20/20/Q" or "15/15/M"
+    m = re.search(r"[/\-]([mqhy])\b", s)
+    if m:
+        return {"m": "monthly", "q": "quarterly", "h": "half-yearly", "y": "yearly"}[m.group(1)]
+    return None
+
+
+def _extract_month_map(row: dict[str, Any], allow_numeric: bool = False) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for rk, rv in row.items():
+        if rk == "_row":
+            continue
+        rkl = str(rk).strip().lower()
+        m_num = _MONTH_COL_ALIASES.get(rkl)
+        if not m_num:
+            for alias, num in _MONTH_COL_ALIASES.items():
+                if len(alias) >= 3 and rkl.startswith(alias + " "):
+                    m_num = num
+                    break
+        if not m_num and allow_numeric and rkl in {str(i) for i in range(1, 13)}:
+            m_num = rkl
+        if m_num and rv not in (None, ""):
+            mv = parse_indian_number(str(rv))
+            if mv is not None and mv > 0:
+                out[m_num] = round(float(mv), 2)
+    return out
+
+
+def _apply_column_mapping(rows: list[dict[str, Any]], col_map: Optional[dict[str, str]]) -> list[dict[str, Any]]:
+    if not col_map:
+        return rows
+    mapped: list[dict[str, Any]] = []
+    for row in rows:
+        new_row: dict[str, Any] = {"_row": row.get("_row")}
+        for k, v in row.items():
+            if k == "_row":
+                continue
+            target = col_map.get(k, k)
+            if target == "ignore":
+                continue
+            new_row[target] = v
+        mapped.append(new_row)
+    return mapped
+
+
+def _heuristic_extract_chunk(chunk: ParsedChunk, col_map: Optional[dict[str, str]] = None) -> ExtractionResponse:
     """Deterministic fallback extractor for structured rows and financial text."""
     doc_type = detect_document_type(chunk.text)
     items: list[ExtractedInvestmentItem] = []
 
     if chunk.structured_rows:
-        for row in chunk.structured_rows:
+        rows = _apply_column_mapping(chunk.structured_rows, col_map)
+        headers_lower = [str(k).strip().lower() for k in rows[0].keys() if k != "_row"]
+        allow_num_months = sum(1 for h in headers_lower if h in {str(i) for i in range(1, 13)}) >= 6
+        chunk_has_lic = "lic" in (chunk.text or "").lower()
+
+        # Check for Date-List layout (Due Date + Amount, without month columns or frequency column)
+        has_due_date_col = any("due date" in h or "next due" in h for h in headers_lower)
+        has_amt_col = any("amount" in h or "premium" in h for h in headers_lower)
+        has_freq_col = any(k in h for h in headers_lower for k in ("mode", "freq", "frequency", "pay term"))
+        is_month_grid = any(_MONTH_COL_ALIASES.get(h) for h in headers_lower) or allow_num_months
+
+        if has_due_date_col and has_amt_col and not is_month_grid and not has_freq_col and len(rows) >= 2:
+            grouped: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                d_str = parse_flexible_date(_pick(row, "due date", "next due", "date"))
+                amt = parse_indian_number(_pick(row, "premium", "amount"))
+                pol = _pick(row, "policy no", "policy number", "pol. no", "pol no")
+                nm = _pick(row, "name", "holder", "plan", "product", "policy")
+                if nm and nm.lower().startswith(("total", "grand total", "subtotal")):
+                    continue
+                if not d_str or amt is None:
+                    continue
+                key = (pol or nm or "Insurance Policy").strip()
+                if key not in grouped:
+                    grouped[key] = {
+                        "name": nm or f"Policy {pol}",
+                        "policy_number": pol,
+                        "platform": _pick(row, "insurer", "company", "platform"),
+                        "sum_assured": parse_indian_number(_pick(row, "sum assured", "sa", "cover")),
+                        "due_months": {},
+                        "due_day": date.fromisoformat(d_str).day,
+                        "loc": f"{chunk.location}, Row {row.get('_row', '')}",
+                    }
+                m_key = str(date.fromisoformat(d_str).month)
+                grouped[key]["due_months"][m_key] = round(float(amt), 2)
+
+            if grouped:
+                for g in grouped.values():
+                    dm = g["due_months"]
+                    mc = len(dm)
+                    freq = (
+                        "monthly" if mc >= 10 else
+                        "quarterly" if mc >= 4 else
+                        "half-yearly" if mc == 2 else
+                        "yearly" if mc == 1 else "custom"
+                    )
+                    first_amt = next(iter(dm.values()), 0.0)
+                    items.append(
+                        ExtractedInvestmentItem(
+                            category="lic",
+                            confidence=0.9,
+                            name=g["name"],
+                            platform=g["platform"] or ("LIC of India" if chunk_has_lic else "Insurance"),
+                            policy_number=g["policy_number"],
+                            premium_amount=first_amt,
+                            premium_frequency=freq,
+                            premium_due_months=dm,
+                            premium_due_day=g["due_day"],
+                            sum_assured=g["sum_assured"],
+                            source_location=g["loc"],
+                        )
+                    )
+                return ExtractionResponse(document_type="lic_premium_chart", items=items)
+
+        for row in rows:
+            pol_num = _pick(row, "policy no", "policy number", "pol. no", "pol no")
+            plan_val = _pick(row, "plan name", "plan", "product")
+            holder_val = _pick(row, "life assured", "policy holder", "holder", "name")
             name = _pick(
                 row,
-                "name",
                 "fund name",
                 "scheme",
                 "stock",
                 "company",
                 "security",
+                "plan name",
+                "product",
+                "name",
+                "holder",
                 "policy",
                 "bank",
                 "investment",
                 "particular",
             )
-            if not name:
+            if not name and plan_val:
+                name = plan_val
+            if not name and pol_num:
+                name = f"Policy {pol_num}"
+
+            month_map = _extract_month_map(row, allow_numeric=allow_num_months)
+
+            # Skip total / subtotal / footer / blank rows safely
+            low_name = (name or "").strip().lower()
+            if low_name.startswith(("total", "grand total", "subtotal", "note:", "remarks", "footer")):
                 continue
-            # Skip summary/total rows
-            if name.lower().startswith(("total", "grand total", "subtotal")):
+            if not name and not pol_num:
+                # Row with numbers only under months (or blank) is a total/summary row
                 continue
 
             cat, conf = classify_category("", row)
@@ -305,57 +468,66 @@ def _heuristic_extract_chunk(chunk: ParsedChunk) -> ExtractionResponse:
             snippet = " | ".join(f"{k}: {v}" for k, v in row.items() if k != "_row" and v)
 
             symbol = _pick(row, "symbol", "ticker", "isin", "code")
-            platform = _pick(row, "platform", "broker", "amc", "bank", "insurer", "institution")
+            platform = _pick(row, "insurer", "platform", "broker", "amc", "bank", "institution")
             qty = parse_indian_number(_pick(row, "qty", "quantity", "units", "shares"))
             avg_p = parse_indian_number(_pick(row, "avg", "buy price", "cost price", "purchase price"))
             curr_p = parse_indian_number(_pick(row, "current price", "ltp", "cmp", "nav", "market price"))
             invested = parse_indian_number(_pick(row, "invested", "principal", "deposit", "cost value", "amount"))
             curr_val = parse_indian_number(_pick(row, "current value", "current amount", "market value", "value"))
             rate = parse_indian_number(_pick(row, "rate", "interest"))
-            start_d = parse_flexible_date(_pick(row, "start date", "purchase date", "comm dt", "commencement", "date", "open date"))
-            mat_d = parse_flexible_date(_pick(row, "maturity date", "last dt", "expiry"))
+            start_d = parse_flexible_date(_pick(row, "start date", "purchase date", "comm dt", "date of commencement", "commencement", "doc", "date", "open date"))
+            mat_d = parse_flexible_date(_pick(row, "maturity date", "last dt", "last premium", "expiry"))
+            next_due_d = parse_flexible_date(_pick(row, "next due", "due date"))
             mat_amt = parse_indian_number(_pick(row, "maturity amount", "maturity val"))
             folio = _pick(row, "folio")
             fd_num = _pick(row, "fd no", "fd number", "receipt")
-            pol_num = _pick(row, "policy no", "policy number")
-            prem_amt = parse_indian_number(_pick(row, "premium"))
-            prem_freq = (_pick(row, "frequency", "freq") or "").lower() or None
-            sum_assured = parse_indian_number(_pick(row, "sum assured", "cover"))
+            prem_amt = parse_indian_number(_pick(row, "instalment premium", "installment premium", "premium"))
+            raw_freq = _pick(row, "frequency", "freq", "mode", "pay term", "p/t/b")
+            prem_freq = _normalize_premium_frequency(raw_freq)
+            sum_assured = parse_indian_number(_pick(row, "sum assured", "sa", "cover"))
             sip_amt = parse_indian_number(_pick(row, "sip amount", "sip"))
             sip_stat_raw = (_pick(row, "sip status") or "").lower()
             comp = (_pick(row, "compounding") or "").lower() or None
 
-            # Month-wise LIC premium grid support (Jan..Dec columns)
-            month_keys = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-            month_vals: list[float] = []
-            for mk in month_keys:
-                for rk, rv in row.items():
-                    rkl = str(rk).strip().lower()
-                    if rkl == mk or rkl.startswith(mk + " "):
-                        mv = parse_indian_number(str(rv)) if rv not in (None, "") else None
-                        if mv is not None and mv > 0:
-                            month_vals.append(mv)
-                        break
-            if month_vals:
-                if prem_amt is None:
-                    prem_amt = month_vals[0]
-                if not prem_freq:
-                    mc = len(month_vals)
-                    if mc >= 10:
-                        prem_freq = "monthly"
-                    elif mc >= 4:
-                        prem_freq = "quarterly"
-                    elif mc == 2:
-                        prem_freq = "half-yearly"
-                    else:
-                        prem_freq = "yearly"
-                if pol_num or sum_assured:
-                    cat = "lic"
-            if cat == "lic" and pol_num and sum_assured and prem_amt and prem_freq and start_d and mat_d:
-                conf = max(conf, 0.92)
-
             warnings: list[str] = []
             txs: list[ExtractedTransaction] = []
+            notes_parts: list[str] = []
+            ptb_val = _pick(row, "p/t/b", "pay term")
+            if ptb_val and re.search(r"[/\-]", ptb_val):
+                notes_parts.append(f"Plan/Term: {ptb_val}")
+            if plan_val and holder_val and name != f"{plan_val} - {holder_val}":
+                if name == holder_val:
+                    name = f"{plan_val} ({holder_val})"
+
+            due_day: Optional[int] = None
+            if next_due_d:
+                due_day = date.fromisoformat(next_due_d).day
+            elif start_d:
+                due_day = date.fromisoformat(start_d).day
+
+            if month_map:
+                month_vals = list(month_map.values())
+                if prem_amt is None:
+                    prem_amt = month_vals[0]
+                mc = len(month_vals)
+                inferred_freq = (
+                    "monthly" if mc >= 10 else
+                    "quarterly" if mc >= 4 else
+                    "half-yearly" if mc == 2 else
+                    "yearly"
+                )
+                if prem_freq and prem_freq != inferred_freq and prem_freq != "single":
+                    warnings.append(
+                        f"Month columns ({inferred_freq}) differ from frequency column ({prem_freq}); using month columns."
+                    )
+                prem_freq = inferred_freq if (len(set(month_vals)) == 1 or mc in (1, 2, 4, 12)) else "custom"
+                if pol_num or sum_assured:
+                    cat = "lic"
+
+            if cat == "lic" and pol_num and sum_assured and (prem_amt is not None) and prem_freq and start_d and mat_d:
+                conf = max(conf, 0.92)
+            elif cat == "lic" and (pol_num or (plan_val and holder_val)):
+                conf = max(conf, 0.85)
 
             if cat == "stock_etf":
                 if qty is None:
@@ -432,22 +604,27 @@ def _heuristic_extract_chunk(chunk: ParsedChunk) -> ExtractionResponse:
                 )
                 continue
             elif cat == "lic":
-                if prem_amt is None and invested is None:
-                    warnings.append("Missing premium amount")
-                    conf = min(conf, 0.58)
+                is_paid_up = bool(raw_freq and any(k in raw_freq.lower() for k in ("paid-up", "paid up", "paidup", "completed")))
+                if prem_amt is None and invested is None and not is_paid_up and prem_freq != "single":
+                    warnings.append("Please add premium amount")
+                    conf = min(conf, 0.72)
+                eff_platform = platform or ("LIC of India" if (chunk_has_lic or "lic" in low_name) else "Insurance")
                 items.append(
                     ExtractedInvestmentItem(
                         category="lic",
                         confidence=conf,
                         name=name,
-                        platform=platform or "LIC of India",
+                        platform=eff_platform,
                         policy_number=pol_num,
-                        premium_amount=prem_amt or invested,
-                        premium_frequency=prem_freq if prem_freq in ("monthly", "quarterly", "half-yearly", "yearly", "single") else "yearly",
+                        premium_amount=0.0 if is_paid_up else (prem_amt if prem_amt is not None else invested),
+                        premium_frequency=prem_freq if prem_freq in ("monthly", "quarterly", "half-yearly", "yearly", "single", "custom") else "yearly",
+                        premium_due_months=month_map or None,
+                        premium_due_day=due_day,
                         sum_assured=sum_assured,
                         start_date=start_d,
                         maturity_date=mat_d,
                         current_value=curr_val,
+                        notes="; ".join(notes_parts) if notes_parts else None,
                         warnings=warnings,
                         source_location=loc,
                         source_snippet=snippet[:500],
@@ -938,6 +1115,7 @@ def extract_from_chunk_with_llm_or_fallback(
     chunk: ParsedChunk,
     llm_caller=None,
     doc_type_hint: str = "",
+    col_map: Optional[dict[str, str]] = None,
 ) -> ExtractionResponse:
     """
     Extract structured investments from a ParsedChunk.
@@ -945,6 +1123,8 @@ def extract_from_chunk_with_llm_or_fallback(
     (or custom llm_caller in tests), retrying once on malformed output before
     falling back to heuristic extraction.
     """
+    if col_map:
+        return _heuristic_extract_chunk(chunk, col_map=col_map)
     anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     caller = llm_caller
@@ -1054,6 +1234,55 @@ def _merge_pdf_chunks(chunks: list[ParsedChunk], group_size: int = 3) -> list[Pa
     return merged
 
 
+def _verify_month_totals(
+    chunks: list[ParsedChunk], extracted_items: list[ExtractedInvestmentItem]
+) -> Optional[dict[str, Any]]:
+    """Compare any total row in month-grid chunks against the sum of extracted policies per month."""
+    month_names = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    total_row_months: dict[str, float] = {}
+    for ch in chunks:
+        if not ch.structured_rows:
+            continue
+        headers_lower = [str(k).strip().lower() for k in ch.structured_rows[0].keys() if k != "_row"]
+        allow_num = sum(1 for h in headers_lower if h in {str(i) for i in range(1, 13)}) >= 6
+        for row in ch.structured_rows:
+            pol = _pick(row, "policy no", "policy number", "pol. no", "pol no")
+            nm = _pick(row, "name", "holder", "plan", "product", "policy")
+            low_nm = (nm or "").strip().lower()
+            mmap = _extract_month_map(row, allow_numeric=allow_num)
+            is_total_label = low_nm.startswith(("total", "grand total", "subtotal"))
+            is_unlabeled_total = (not nm and not pol and len(mmap) >= 1)
+            if (is_total_label or is_unlabeled_total) and mmap:
+                for m_k, val in mmap.items():
+                    total_row_months[m_k] = round(total_row_months.get(m_k, 0.0) + val, 2)
+    if not total_row_months:
+        return None
+
+    calc_months: dict[str, float] = {}
+    for it in extracted_items:
+        if it.premium_due_months:
+            for m_k, val in it.premium_due_months.items():
+                calc_months[m_k] = round(calc_months.get(m_k, 0.0) + float(val or 0.0), 2)
+
+    mismatched: list[str] = []
+    for m_k, expected in total_row_months.items():
+        actual = calc_months.get(m_k, 0.0)
+        if abs(expected - actual) > 1.0:
+            mismatched.append(month_names[int(m_k)])
+
+    if mismatched:
+        return {
+            "status": "mismatch",
+            "mismatched_months": mismatched,
+            "message": f"Please double-check: monthly sum differs from the sheet's total row in {', '.join(mismatched)}.",
+        }
+    return {
+        "status": "matched",
+        "mismatched_months": [],
+        "message": "Totals verified: all monthly sums match the sheet's total row.",
+    }
+
+
 def extract_documents(
     docs: list[ParsedDocument],
     existing_investments: list[Any],
@@ -1061,6 +1290,7 @@ def extract_documents(
     forced_types: Optional[dict[str, str]] = None,
     user_layout_hints: Optional[dict[str, str]] = None,
     classifier_caller=None,
+    column_mappings: Optional[dict[str, dict[str, str]]] = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """2-step pipeline: classify each document, then run type-specific extraction & self-check."""
     prepared_items: list[dict[str, Any]] = []
@@ -1070,6 +1300,8 @@ def extract_documents(
     needs_review_count = 0
     skipped_count = 0
     seen_item_keys: set[tuple[str, str, str]] = set()
+    totals_checks: list[dict[str, Any]] = []
+    column_mapping_needed: list[dict[str, Any]] = []
 
     for doc in docs:
         forced = (forced_types or {}).get(doc.file_name)
@@ -1107,11 +1339,14 @@ def extract_documents(
 
         hint = _DOC_EXTRACTOR_HINTS.get(cls_res.document_type, "")
         chunks = _merge_pdf_chunks(doc.chunks, group_size=3) if doc.file_type == "pdf" else doc.chunks
+        col_map = (column_mappings or {}).get(doc.file_name) or (column_mappings or {}).get(doc.layout_signature)
+        doc_extracted_items: list[ExtractedInvestmentItem] = []
 
         for chunk in chunks:
             res = extract_from_chunk_with_llm_or_fallback(
-                chunk, llm_caller=llm_caller, doc_type_hint=hint
+                chunk, llm_caller=llm_caller, doc_type_hint=hint, col_map=col_map
             )
+            doc_extracted_items.extend(res.items)
             for item in res.items:
                 if cls_res.document_type == "unknown_financial_document":
                     item.warnings.append("Best guess, please check")
@@ -1167,6 +1402,31 @@ def extract_documents(
                     }
                 )
 
+        t_check = _verify_month_totals(chunks, doc_extracted_items)
+        if t_check:
+            t_check["file_name"] = doc.file_name
+            totals_checks.append(t_check)
+            report["totals_check"] = t_check
+
+        # If structured rows exist but nothing could be extracted -> ask user to map columns
+        first_struct = next((c for c in chunks if c.structured_rows), None)
+        if not doc_extracted_items and first_struct is not None:
+            raw_headers = [k for k in first_struct.structured_rows[0].keys() if k != "_row"]
+            sample_rows = [
+                {k: v for k, v in r.items() if k != "_row"}
+                for r in first_struct.structured_rows[:3]
+            ]
+            report["needs_column_mapping"] = True
+            report["needs_help"] = True
+            column_mapping_needed.append(
+                {
+                    "file_name": doc.file_name,
+                    "layout_signature": doc.layout_signature,
+                    "headers": raw_headers,
+                    "sample_rows": sample_rows,
+                }
+            )
+
     summary = {
         "files_read": len(docs),
         "total_found": len(prepared_items),
@@ -1175,5 +1435,7 @@ def extract_documents(
         "skipped": skipped_count,
         "document_types": sorted(doc_types),
         "file_reports": file_reports,
+        "totals_checks": totals_checks,
+        "column_mapping_needed": column_mapping_needed,
     }
     return prepared_items, summary

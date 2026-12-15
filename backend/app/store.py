@@ -1042,6 +1042,8 @@ class MongoStore:
             sum_assured=doc.get("sum_assured"),
             premium_amount=doc.get("premium_amount"),
             premium_frequency=doc.get("premium_frequency"),
+            premium_due_months_json=doc.get("premium_due_months_json"),
+            premium_due_day=doc.get("premium_due_day"),
             folio_number=decrypt_field(doc.get("folio_number")),
             invested_amount=doc.get("invested_amount"),
             sip_status=doc.get("sip_status"),

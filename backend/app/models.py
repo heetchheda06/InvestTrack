@@ -46,7 +46,7 @@ OUTFLOW_TYPES = ("buy", "sip", "deposit", "premium")
 INFLOW_TYPES = ("sell", "maturity", "dividend", "interest", "withdrawal")
 TRANSACTION_TYPES = OUTFLOW_TYPES + INFLOW_TYPES
 
-PREMIUM_FREQUENCIES = ("monthly", "quarterly", "half-yearly", "yearly", "single")
+PREMIUM_FREQUENCIES = ("monthly", "quarterly", "half-yearly", "yearly", "single", "custom")
 
 PROFILE_RELATIONSHIPS = (
     "Self",
@@ -116,6 +116,8 @@ class Investment(Base):
     sum_assured: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     premium_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     premium_frequency: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    premium_due_months_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    premium_due_day: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Mutual Fund fields
     folio_number: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
     invested_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)

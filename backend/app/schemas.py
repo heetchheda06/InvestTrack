@@ -45,6 +45,7 @@ PremiumFrequency = Literal[
     "half-yearly",
     "yearly",
     "single",
+    "custom",
 ]
 
 InvestmentStatus = Literal["active", "matured", "closed"]
@@ -64,6 +65,8 @@ class InvestmentBase(BaseModel):
     sum_assured: Optional[float] = Field(default=None, ge=0)
     premium_amount: Optional[float] = Field(default=None, ge=0)
     premium_frequency: Optional[PremiumFrequency] = None
+    premium_due_months_json: Optional[str] = None
+    premium_due_day: Optional[int] = Field(default=None, ge=1, le=31)
     # Mutual Fund fields
     folio_number: Optional[str] = Field(default=None, max_length=80)
     invested_amount: Optional[float] = Field(default=None, ge=0)
@@ -143,6 +146,8 @@ class InvestmentUpdate(BaseModel):
     sum_assured: Optional[float] = Field(default=None, ge=0)
     premium_amount: Optional[float] = Field(default=None, ge=0)
     premium_frequency: Optional[PremiumFrequency] = None
+    premium_due_months_json: Optional[str] = None
+    premium_due_day: Optional[int] = Field(default=None, ge=1, le=31)
     # Mutual Fund fields
     folio_number: Optional[str] = Field(default=None, max_length=80)
     invested_amount: Optional[float] = Field(default=None, ge=0)
@@ -219,6 +224,10 @@ class InvestmentMetricsSchema(BaseModel):
     xirr: Optional[float] = None
     xirr_is_approximate: bool = False
     next_premium_due: Optional[date] = None
+    premium_due_months: Optional[dict[str, float]] = None
+    premium_due_day: Optional[int] = None
+    premium_per_year: Optional[float] = None
+    premiums_remaining: Optional[int] = None
     next_sip_date: Optional[date] = None
     fd_maturity_amount: Optional[float] = None
     fd_interest_earned: Optional[float] = None

@@ -25,6 +25,30 @@ const ACCEPTED_EXTS = ".xlsx,.xls,.csv,.pdf,.docx,.doc,.txt,.png,.jpg,.jpeg,.web
 const MAX_FILES = 10;
 const MAX_SIZE_BYTES = 20 * 1024 * 1024;
 
+const COLUMN_MAPPING_OPTIONS = [
+  { value: "ignore", label: "Ignore" },
+  { value: "Policy No", label: "Policy number" },
+  { value: "Name", label: "Name" },
+  { value: "Sum Assured", label: "Sum assured" },
+  { value: "Premium", label: "Premium" },
+  { value: "Frequency", label: "Frequency" },
+  { value: "Start Date", label: "Start date" },
+  { value: "Maturity Date", label: "Maturity date" },
+  { value: "Insurer", label: "Insurer" },
+  { value: "Jan", label: "January" },
+  { value: "Feb", label: "February" },
+  { value: "Mar", label: "March" },
+  { value: "Apr", label: "April" },
+  { value: "May", label: "May" },
+  { value: "Jun", label: "June" },
+  { value: "Jul", label: "July" },
+  { value: "Aug", label: "August" },
+  { value: "Sep", label: "September" },
+  { value: "Oct", label: "October" },
+  { value: "Nov", label: "November" },
+  { value: "Dec", label: "December" },
+];
+
 const PROGRESS_STEPS = [
   { key: "uploading", label: "Uploading" },
   { key: "reading", label: "Looking at your file" },
@@ -73,6 +97,30 @@ export default function SmartImport() {
   const [undoing, setUndoing] = useState(false);
   const [docTypes, setDocTypes] = useState([]);
   const [reclassifyingFile, setReclassifyingFile] = useState("");
+  const [colMappings, setColMappings] = useState({});
+  const [remappingFile, setRemappingFile] = useState("");
+
+  const handleRemapColumns = async (fileName, layoutSignature) => {
+    if (!job) return;
+    setRemappingFile(fileName);
+    setError("");
+    try {
+      const mapping = colMappings[fileName] || {};
+      const updated = await api.remapSmartImportColumns(job.id, fileName, layoutSignature, mapping);
+      setJob(updated);
+      const readyIds = new Set(
+        (updated.items || []).filter((i) => !i.needs_attention).map((i) => i.id)
+      );
+      setSelectedIds(
+        readyIds.size > 0 ? readyIds : new Set((updated.items || []).map((i) => i.id))
+      );
+      showToast("Columns mapped and file re-read.");
+    } catch (err) {
+      setError(formatApiError(err));
+    } finally {
+      setRemappingFile("");
+    }
+  };
 
   useEffect(() => {
     api.getSmartImportDocTypes()
@@ -670,6 +718,96 @@ export default function SmartImport() {
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* Totals Verification Banner */}
+          {Array.isArray(job.summary?.totals_checks) && job.summary.totals_checks.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
+              {job.summary.totals_checks.map((tc, i) => (
+                <div
+                  key={`${tc.file_name || i}`}
+                  className={`alert-banner ${tc.status === "matched" ? "alert-success" : ""}`}
+                  style={
+                    tc.status === "matched"
+                      ? { background: "rgba(16, 185, 129, 0.12)", border: "1px solid rgba(16, 185, 129, 0.35)", color: "var(--gain)" }
+                      : { background: "rgba(245, 158, 11, 0.12)", border: "1px solid rgba(245, 158, 11, 0.35)" }
+                  }
+                >
+                  {tc.message}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Column Mapping UI for unfamiliar layouts */}
+          {Array.isArray(job.summary?.column_mapping_needed) && job.summary.column_mapping_needed.length > 0 && (
+            <div className="glass-card" style={{ padding: "14px 18px", marginBottom: 16 }}>
+              <div style={{ fontWeight: 700, fontSize: "0.95rem", marginBottom: 6 }}>
+                Help us match the columns
+              </div>
+              <p className="text-muted" style={{ fontSize: "0.82rem", marginBottom: 12 }}>
+                We couldn&apos;t recognise these column names automatically. Pick what each column means, and we&apos;ll remember it for next time.
+              </p>
+              {job.summary.column_mapping_needed.map((cm) => (
+                <div key={cm.file_name} style={{ marginBottom: 12 }}>
+                  <div style={{ fontWeight: 600, fontSize: "0.85rem", marginBottom: 8 }}>
+                    {cm.file_name}
+                  </div>
+                  <div style={{ overflowX: "auto" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.82rem" }}>
+                      <thead>
+                        <tr>
+                          {(cm.headers || []).map((h) => (
+                            <th key={h} style={{ padding: "6px 8px", textAlign: "left", borderBottom: "1px solid var(--border)" }}>
+                              <div style={{ fontWeight: 600, marginBottom: 4 }}>{h}</div>
+                              <select
+                                className="select"
+                                style={{ padding: "4px 6px", fontSize: "0.78rem", minWidth: 130 }}
+                                value={colMappings[cm.file_name]?.[h] || "ignore"}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setColMappings((prev) => ({
+                                    ...prev,
+                                    [cm.file_name]: { ...(prev[cm.file_name] || {}), [h]: val },
+                                  }));
+                                }}
+                              >
+                                {COLUMN_MAPPING_OPTIONS.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(cm.sample_rows || []).map((sr, idx) => (
+                          <tr key={idx}>
+                            {(cm.headers || []).map((h) => (
+                              <td key={h} style={{ padding: "6px 8px", borderBottom: "1px solid var(--border)" }}>
+                                {sr[h] || "—"}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div style={{ marginTop: 10 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={remappingFile === cm.file_name}
+                      onClick={() => handleRemapColumns(cm.file_name, cm.layout_signature)}
+                    >
+                      {remappingFile === cm.file_name ? "Re-reading..." : "Re-read with my mapping"}
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 
