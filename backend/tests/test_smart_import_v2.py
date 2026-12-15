@@ -230,3 +230,51 @@ def test_ten_page_pdf_memory_usage(monkeypatch):
     assert summary["files_read"] == 1
     # Peak traced Python allocation during parse+extract should stay well under 50 MB
     assert peak < 50 * 1024 * 1024
+
+
+def test_commit_messy_extracted_fields_does_not_500(client_and_db, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    client, _ = client_and_db
+
+    # Upload FD sample and commit with messy string/int values patched onto an item
+    fpath = SAMPLES_DIR / "fd_certificate.pdf"
+    up = client.post(
+        "/api/smart-import/upload",
+        files={"files": ("fd_certificate.pdf", fpath.read_bytes(), "application/pdf")},
+        data={"consent": "true"},
+    )
+    assert up.status_code in (200, 202)
+    job_id = up.json()["job_id"]
+    job = client.get(f"/api/smart-import/jobs/{job_id}").json()
+    assert len(job["items"]) >= 1
+    item_id = job["items"][0]["id"]
+
+    # Patch extracted payload with messy types (string INR, float tenure, int fd_number, string tx qty/price)
+    patch_res = client.patch(
+        f"/api/smart-import/items/{item_id}",
+        json={
+            "category": "fd",
+            "extracted": {
+                "name": "Messy FD",
+                "fd_number": 99887766,
+                "principal_amount": "₹1,00,000",
+                "interest_rate": "7.25",
+                "tenure_value": "1.5",
+                "tenure_unit": "years",
+                "start_date": "15-01-2026",
+                "transactions": [
+                    {"type": "deposit", "date": "15-01-2026", "amount": "₹1,00,000", "fees": "0"}
+                ],
+            },
+        },
+    )
+    assert patch_res.status_code == 200
+
+    commit_res = client.post(
+        f"/api/smart-import/jobs/{job_id}/commit",
+        json={"item_ids": [item_id]},
+    )
+    assert commit_res.status_code == 200
+    assert commit_res.json()["created_investments"] == 1
+

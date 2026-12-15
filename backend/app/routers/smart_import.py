@@ -27,12 +27,14 @@ from sqlalchemy.orm import sessionmaker
 
 from ..calculations import calculate_fd_maturity, diff_tenure
 from ..database import SessionLocal
+from ..models import ASSET_TYPES, TRANSACTION_TYPES
 from ..security import get_active_profile, get_current_user, get_unlocked_profile_ids
 from ..smart_import.extractor import (
     DOCUMENT_TYPE_LABELS,
     DOCUMENT_TYPES,
     extract_documents,
     parse_flexible_date,
+    parse_indian_number,
 )
 from ..smart_import.parser import (
     MAX_FILES_PER_BATCH,
@@ -455,13 +457,47 @@ class CommitImportRequest(BaseModel):
     item_ids: list[int]
 
 
-def _to_date_obj(val: Optional[str]) -> Optional[date]:
+def _to_date_obj(val: Any) -> Optional[date]:
     if not val:
         return None
-    parsed = parse_flexible_date(val)
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    parsed = parse_flexible_date(str(val))
     if not parsed:
         return None
-    return date.fromisoformat(parsed)
+    try:
+        return date.fromisoformat(parsed)
+    except Exception:
+        return None
+
+
+def _to_float(val: Any) -> Optional[float]:
+    if val is None or val == "":
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    return parse_indian_number(str(val))
+
+
+def _to_int(val: Any) -> Optional[int]:
+    num = _to_float(val)
+    if num is None:
+        return None
+    return int(round(num))
+
+
+def _to_str(val: Any, max_len: Optional[int] = None) -> Optional[str]:
+    if val is None:
+        return None
+    if isinstance(val, (dict, list)):
+        s = json.dumps(val, ensure_ascii=False)
+    else:
+        s = str(val).strip()
+    if not s:
+        return None
+    return s[:max_len] if max_len else s
 
 
 @router.post("/jobs/{job_id}/commit")
@@ -489,45 +525,48 @@ def commit_import_job(
             store.update_import_item(it.id, {"status": "skipped"})
             continue
 
-        ext = json.loads(it.extracted_json)
-        cat = it.category
+        ext = json.loads(it.extracted_json) if it.extracted_json else {}
+        cat = "stock_etf" if it.category == "stock" else it.category
+        if cat not in ASSET_TYPES:
+            cat = "other"
         by_category[cat] = by_category.get(cat, 0) + 1
 
         inv_payload: dict[str, Any] = {
-            "name": (ext.get("name") or "Imported Holding").strip()[:200],
+            "name": (_to_str(ext.get("name"), 200) or "Imported Holding"),
             "asset_type": cat,
-            "symbol": ext.get("symbol") or None,
-            "platform": ext.get("platform") or None,
-            "notes": ext.get("notes") or None,
+            "symbol": _to_str(ext.get("symbol"), 60),
+            "platform": _to_str(ext.get("platform"), 120),
+            "notes": _to_str(ext.get("notes")),
             "import_batch_id": job_id,
             "profile_id": target_pid,
         }
 
         if cat == "stock_etf":
-            inv_payload["current_price"] = ext.get("current_price") or ext.get("avg_buy_price")
+            inv_payload["current_price"] = _to_float(ext.get("current_price")) or _to_float(ext.get("avg_buy_price"))
             inv_payload["start_date"] = _to_date_obj(ext.get("purchase_date"))
         elif cat == "mutual_fund":
-            inv_payload["folio_number"] = ext.get("folio_number") or None
-            inv_payload["invested_amount"] = ext.get("invested_amount")
-            inv_payload["current_value"] = ext.get("current_value")
-            inv_payload["sip_status"] = ext.get("sip_status") or "none"
-            inv_payload["sip_amount"] = ext.get("sip_amount")
-            inv_payload["sip_frequency"] = ext.get("sip_frequency") or (
+            inv_payload["folio_number"] = _to_str(ext.get("folio_number"), 80)
+            inv_payload["invested_amount"] = _to_float(ext.get("invested_amount"))
+            inv_payload["current_value"] = _to_float(ext.get("current_value"))
+            sip_st = _to_str(ext.get("sip_status")) or "none"
+            inv_payload["sip_status"] = sip_st if sip_st in ("active", "stopped", "none") else "none"
+            inv_payload["sip_amount"] = _to_float(ext.get("sip_amount"))
+            inv_payload["sip_frequency"] = _to_str(ext.get("sip_frequency"), 30) or (
                 "monthly" if inv_payload["sip_status"] == "active" else None
             )
-            inv_payload["sip_day"] = ext.get("sip_day")
+            inv_payload["sip_day"] = _to_int(ext.get("sip_day"))
             inv_payload["sip_start_date"] = _to_date_obj(ext.get("sip_start_date"))
         elif cat == "fd":
-            p_amt = ext.get("principal_amount")
-            rate = ext.get("interest_rate")
+            p_amt = _to_float(ext.get("principal_amount"))
+            rate = _to_float(ext.get("interest_rate"))
             s_date = _to_date_obj(ext.get("start_date"))
             m_date = _to_date_obj(ext.get("maturity_date"))
-            comp = ext.get("compounding_frequency") or "quarterly"
-            t_val = ext.get("tenure_value")
-            t_unit = ext.get("tenure_unit") or "years"
-            t_y = ext.get("tenure_years")
-            t_m = ext.get("tenure_months")
-            t_d = ext.get("tenure_days")
+            comp = _to_str(ext.get("compounding_frequency"), 30) or "quarterly"
+            t_val = _to_float(ext.get("tenure_value"))
+            t_unit = _to_str(ext.get("tenure_unit"), 20) or "years"
+            t_y = _to_int(ext.get("tenure_years"))
+            t_m = _to_int(ext.get("tenure_months"))
+            t_d = _to_int(ext.get("tenure_days"))
             if t_y is None and t_m is None and t_d is None and t_val:
                 if t_unit == "years":
                     t_y, t_m, t_d = int(t_val), 0, 0
@@ -535,56 +574,61 @@ def commit_import_job(
                     t_y, t_m, t_d = int(t_val) // 12, int(t_val) % 12, 0
                 elif t_unit == "days":
                     t_y, t_m, t_d = 0, int(t_val) // 30, int(t_val) % 30
-            calc_mat, _, _, calc_mat_date = calculate_fd_maturity(
-                principal=p_amt,
-                interest_rate=rate,
-                tenure_value=t_val,
-                tenure_unit=t_unit,
-                start_date=s_date,
-                maturity_date=m_date,
-                compounding_frequency=comp,
-                tenure_years=t_y,
-                tenure_months=t_m,
-                tenure_days=t_d,
-            )
+            calc_mat, calc_mat_date = None, None
+            try:
+                calc_mat, _, _, calc_mat_date = calculate_fd_maturity(
+                    principal=p_amt,
+                    interest_rate=rate,
+                    tenure_value=int(t_val) if t_val is not None else None,
+                    tenure_unit=t_unit,
+                    start_date=s_date,
+                    maturity_date=m_date,
+                    compounding_frequency=comp,
+                    tenure_years=t_y,
+                    tenure_months=t_m,
+                    tenure_days=t_d,
+                )
+            except Exception:
+                pass
             final_mat_date = m_date or calc_mat_date
             if t_y is None and t_m is None and t_d is None and s_date and final_mat_date and final_mat_date > s_date:
                 t_y, t_m, t_d = diff_tenure(s_date, final_mat_date)
+            manual_mat = _to_float(ext.get("maturity_amount"))
             inv_payload.update(
                 {
-                    "fd_number": ext.get("fd_number") or None,
+                    "fd_number": _to_str(ext.get("fd_number"), 80),
                     "principal_amount": p_amt,
                     "interest_rate": rate,
                     "tenure_years": t_y,
                     "tenure_months": t_m,
                     "tenure_days": t_d,
-                    "tenure_value": t_val,
+                    "tenure_value": int(t_val) if t_val is not None else None,
                     "tenure_unit": t_unit if t_val else None,
                     "compounding_frequency": comp,
                     "start_date": s_date,
                     "maturity_date": final_mat_date,
-                    "maturity_amount": ext.get("maturity_amount") or calc_mat,
-                    "maturity_amount_is_manual": bool(ext.get("maturity_amount")),
-                    "tds_note": ext.get("tds_note") or None,
+                    "maturity_amount": manual_mat if manual_mat is not None else calc_mat,
+                    "maturity_amount_is_manual": manual_mat is not None,
+                    "tds_note": _to_str(ext.get("tds_note"), 200),
                 }
             )
         elif cat == "lic":
             inv_payload.update(
                 {
-                    "policy_number": ext.get("policy_number") or None,
-                    "premium_amount": ext.get("premium_amount"),
-                    "premium_frequency": ext.get("premium_frequency") or "yearly",
-                    "sum_assured": ext.get("sum_assured"),
+                    "policy_number": _to_str(ext.get("policy_number"), 80),
+                    "premium_amount": _to_float(ext.get("premium_amount")),
+                    "premium_frequency": _to_str(ext.get("premium_frequency"), 30) or "yearly",
+                    "sum_assured": _to_float(ext.get("sum_assured")),
                     "start_date": _to_date_obj(ext.get("start_date")),
                     "maturity_date": _to_date_obj(ext.get("maturity_date")),
-                    "current_value": ext.get("current_value"),
+                    "current_value": _to_float(ext.get("current_value")),
                 }
             )
         else:
             inv_payload.update(
                 {
-                    "current_value": ext.get("current_value"),
-                    "interest_rate": ext.get("interest_rate"),
+                    "current_value": _to_float(ext.get("current_value")),
+                    "interest_rate": _to_float(ext.get("interest_rate")),
                     "start_date": _to_date_obj(ext.get("start_date")),
                     "maturity_date": _to_date_obj(ext.get("maturity_date")),
                 }
@@ -614,33 +658,38 @@ def commit_import_job(
         txs = ext.get("transactions") or []
         if txs:
             for tx in txs:
+                if not isinstance(tx, dict):
+                    continue
                 tx_date = _to_date_obj(tx.get("date")) or date.today()
-                qty = tx.get("quantity")
-                price = tx.get("price")
-                amt = tx.get("amount")
+                qty = _to_float(tx.get("quantity"))
+                price = _to_float(tx.get("price"))
+                amt = _to_float(tx.get("amount"))
                 if qty and price is not None:
                     amt = round(float(qty) * float(price), 2)
                 if not amt or amt <= 0:
                     continue
+                tx_type = _to_str(tx.get("type"), 30) or "buy"
+                if tx_type not in TRANSACTION_TYPES:
+                    tx_type = "buy"
                 store.create_transaction(
                     {
                         "investment_id": target_inv.id,
-                        "type": tx.get("type") or "buy",
+                        "type": tx_type,
                         "date": tx_date,
                         "quantity": qty,
                         "price": price,
                         "amount": amt,
-                        "fees": float(tx.get("fees") or 0.0),
-                        "notes": tx.get("notes") or "Smart Import",
+                        "fees": _to_float(tx.get("fees")) or 0.0,
+                        "notes": _to_str(tx.get("notes")) or "Smart Import",
                         "import_batch_id": job_id,
                     }
                 )
                 created_transactions += 1
         elif it.action == "create":
             # Create opening transaction so Dashboard monthly chart & totals match
-            if cat == "stock_etf" and ext.get("quantity") and ext.get("avg_buy_price") is not None:
-                qty = float(ext["quantity"])
-                pr = float(ext["avg_buy_price"])
+            if cat == "stock_etf" and _to_float(ext.get("quantity")) and _to_float(ext.get("avg_buy_price")) is not None:
+                qty = _to_float(ext["quantity"]) or 0.0
+                pr = _to_float(ext["avg_buy_price"]) or 0.0
                 if qty > 0:
                     store.create_transaction(
                         {
@@ -656,8 +705,8 @@ def commit_import_job(
                         }
                     )
                     created_transactions += 1
-            elif cat == "mutual_fund" and ext.get("invested_amount"):
-                amt = float(ext["invested_amount"])
+            elif cat == "mutual_fund" and _to_float(ext.get("invested_amount")):
+                amt = _to_float(ext["invested_amount"]) or 0.0
                 if amt > 0:
                     store.create_transaction(
                         {
@@ -671,8 +720,8 @@ def commit_import_job(
                         }
                     )
                     created_transactions += 1
-            elif cat == "fd" and ext.get("principal_amount"):
-                amt = float(ext["principal_amount"])
+            elif cat == "fd" and _to_float(ext.get("principal_amount")):
+                amt = _to_float(ext["principal_amount"]) or 0.0
                 if amt > 0:
                     store.create_transaction(
                         {
