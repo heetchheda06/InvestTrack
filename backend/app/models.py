@@ -118,6 +118,9 @@ class Investment(Base):
     premium_frequency: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     premium_due_months_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     premium_due_day: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    premium_paid_up_to: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    premium_manual_total: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    premium_overrides_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Mutual Fund fields
     folio_number: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
     invested_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -227,6 +230,7 @@ class User(Base):
     hide_amounts_auto_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     pin_to_reveal_amounts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     also_hide_percentages: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    include_insurance_in_invested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )

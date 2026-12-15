@@ -1346,6 +1346,7 @@ class PrivacySettingsUpdate(BaseModel):
     hide_amounts_auto_seconds: Literal[0, 30, 60, 300] = 60
     pin_to_reveal_amounts: bool = False
     also_hide_percentages: bool = False
+    include_insurance_in_invested: bool = False
 
 
 class VerifyPinRevealRequest(BaseModel):
@@ -1359,6 +1360,7 @@ def get_privacy_settings(user=Depends(get_current_user)):
         "hide_amounts_auto_seconds": 60 if auto_sec is None else int(auto_sec),
         "pin_to_reveal_amounts": bool(getattr(user, "pin_to_reveal_amounts", False)),
         "also_hide_percentages": bool(getattr(user, "also_hide_percentages", False)),
+        "include_insurance_in_invested": bool(getattr(user, "include_insurance_in_invested", False)),
     }
 
 
@@ -1374,12 +1376,14 @@ def update_privacy_settings(
             "hide_amounts_auto_seconds": int(payload.hide_amounts_auto_seconds),
             "pin_to_reveal_amounts": bool(payload.pin_to_reveal_amounts),
             "also_hide_percentages": bool(payload.also_hide_percentages),
+            "include_insurance_in_invested": bool(payload.include_insurance_in_invested),
         },
     )
     return {
         "hide_amounts_auto_seconds": int(payload.hide_amounts_auto_seconds),
         "pin_to_reveal_amounts": bool(payload.pin_to_reveal_amounts),
         "also_hide_percentages": bool(payload.also_hide_percentages),
+        "include_insurance_in_invested": bool(payload.include_insurance_in_invested),
     }
 
 

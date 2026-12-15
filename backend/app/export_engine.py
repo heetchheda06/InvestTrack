@@ -328,6 +328,7 @@ def collect_export_dataset(
     include_closed: bool = True,
     mask_numbers: bool = True,
     as_of_date: Optional[date] = None,
+    include_insurance_in_invested: bool = False,
 ) -> dict[str, Any]:
     """Prepare normalized rows, summary metrics, transactions, and alerts for export."""
     ref_date = as_of_date or datetime.now(IST).date()
@@ -364,10 +365,14 @@ def collect_export_dataset(
 
             mat_date = getattr(inv, "maturity_date", None)
             days_left = (mat_date - ref_date).days if mat_date else None
-            prem_paid = sum(
-                float(getattr(t, "amount", 0) or 0)
-                for t in txs
-                if getattr(t, "type", None) == "premium"
+            prem_paid = (
+                metrics.total_invested
+                if inv.asset_type == "lic"
+                else sum(
+                    float(getattr(t, "amount", 0) or 0)
+                    for t in txs
+                    if getattr(t, "type", None) == "premium"
+                )
             )
             is_stock = inv.asset_type == "stock_etf"
             is_mf = inv.asset_type == "mutual_fund"
@@ -478,7 +483,7 @@ def collect_export_dataset(
                 "Total Invested": metrics.total_invested,
                 "Current Value": metrics.current_value,
                 "Profit/Loss": metrics.total_pnl,
-                "Return %": metrics.return_pct / 100.0,
+                "Return %": (metrics.return_pct / 100.0) if metrics.return_pct is not None else None,
                 "XIRR": (metrics.xirr / 100.0) if metrics.xirr is not None else None,
             }
             investment_rows.append(row)
@@ -523,7 +528,11 @@ def collect_export_dataset(
                 }
             )
 
-        prof_summary = calculate_portfolio_summary(prof_inv_objs, as_of_date=ref_date)
+        prof_summary = calculate_portfolio_summary(
+            prof_inv_objs,
+            as_of_date=ref_date,
+            include_insurance_in_invested=include_insurance_in_invested,
+        )
         member_summaries.append(
             {
                 "name": prof_name,
@@ -534,7 +543,11 @@ def collect_export_dataset(
         )
 
     tx_rows.sort(key=lambda r: r["Date"] or date.min, reverse=True)
-    portfolio_summary = calculate_portfolio_summary(all_investments, as_of_date=ref_date)
+    portfolio_summary = calculate_portfolio_summary(
+        all_investments,
+        as_of_date=ref_date,
+        include_insurance_in_invested=include_insurance_in_invested,
+    )
 
     return {
         "summary": portfolio_summary["summary"],

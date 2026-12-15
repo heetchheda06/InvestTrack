@@ -102,6 +102,9 @@ def _ensure_sqlite_columns():
             "import_batch_id": "VARCHAR(64)",
             "premium_due_months_json": "TEXT",
             "premium_due_day": "INTEGER",
+            "premium_paid_up_to": "DATE",
+            "premium_manual_total": "FLOAT",
+            "premium_overrides_json": "TEXT",
         }
         for col_name, col_type in new_inv_cols.items():
             if col_name not in cols:
@@ -152,6 +155,8 @@ def _ensure_sqlite_columns():
                 conn.execute(text("ALTER TABLE users ADD COLUMN pin_to_reveal_amounts BOOLEAN NOT NULL DEFAULT 0"))
             if "also_hide_percentages" not in user_cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN also_hide_percentages BOOLEAN NOT NULL DEFAULT 0"))
+            if "include_insurance_in_invested" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN include_insurance_in_invested BOOLEAN NOT NULL DEFAULT 0"))
 
         audit_cols = {
             row[1] for row in conn.execute(text("PRAGMA table_info(audit_logs)")).fetchall()

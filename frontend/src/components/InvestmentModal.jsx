@@ -1651,13 +1651,19 @@ export default function InvestmentModal({
                   />
                 </div>
                 <div className="form-group">
-                  <label className="form-label">Current Value (₹, optional)</label>
+                  <label className="form-label">
+                    {isLIC ? "Policy value now (optional, ₹)" : "Current Value (₹, optional)"}
+                  </label>
                   <input
                     className="input"
                     type="number"
                     step="any"
                     min="0"
-                    placeholder="Leave blank to use invested"
+                    placeholder={
+                      isLIC
+                        ? "Optional — leave blank unless you want to track policy value"
+                        : "Leave blank to use invested"
+                    }
                     value={form.current_value}
                     onChange={(e) => handleChange("current_value", e.target.value)}
                   />

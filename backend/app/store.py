@@ -1003,6 +1003,7 @@ class MongoStore:
             hide_amounts_auto_seconds=doc.get("hide_amounts_auto_seconds", 60),
             pin_to_reveal_amounts=bool(doc.get("pin_to_reveal_amounts", False)),
             also_hide_percentages=bool(doc.get("also_hide_percentages", False)),
+            include_insurance_in_invested=bool(doc.get("include_insurance_in_invested", False)),
             created_at=_to_dt(doc.get("created_at")),
             updated_at=_to_dt(doc.get("updated_at")),
         )
@@ -1044,6 +1045,9 @@ class MongoStore:
             premium_frequency=doc.get("premium_frequency"),
             premium_due_months_json=doc.get("premium_due_months_json"),
             premium_due_day=doc.get("premium_due_day"),
+            premium_paid_up_to=_to_date(doc.get("premium_paid_up_to")),
+            premium_manual_total=doc.get("premium_manual_total"),
+            premium_overrides_json=doc.get("premium_overrides_json"),
             folio_number=decrypt_field(doc.get("folio_number")),
             invested_amount=doc.get("invested_amount"),
             sip_status=doc.get("sip_status"),
@@ -1576,6 +1580,7 @@ class MongoStore:
         doc["sip_start_date"] = _ser_date(doc.get("sip_start_date"))
         doc["sip_end_date"] = _ser_date(doc.get("sip_end_date"))
         doc["sip_stop_date"] = _ser_date(doc.get("sip_stop_date"))
+        doc["premium_paid_up_to"] = _ser_date(doc.get("premium_paid_up_to"))
         doc.setdefault("status", "active")
         doc.setdefault("maturity_amount_is_manual", False)
         for enc_f in ("policy_number", "folio_number", "fd_number", "notes"):
@@ -1593,7 +1598,7 @@ class MongoStore:
         profile_id: Optional[int] = None,
     ) -> Optional[SimpleNamespace]:
         upd = dict(updates)
-        for dfield in ("start_date", "maturity_date", "sip_start_date", "sip_end_date", "sip_stop_date"):
+        for dfield in ("start_date", "maturity_date", "sip_start_date", "sip_end_date", "sip_stop_date", "premium_paid_up_to"):
             if dfield in upd:
                 upd[dfield] = _ser_date(upd[dfield])
         for enc_f in ("policy_number", "folio_number", "fd_number", "notes"):

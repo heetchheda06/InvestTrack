@@ -53,7 +53,10 @@ def get_family_overview(
 
         invs = store.list_investments(profile_id=prof.id)
         all_unlocked_invs.extend(invs)
-        prof_summary = calculate_portfolio_summary(invs)["summary"]
+        include_ins = bool(getattr(user, "include_insurance_in_invested", False))
+        prof_summary = calculate_portfolio_summary(
+            invs, include_insurance_in_invested=include_ins
+        )["summary"]
 
         alert_states = store.list_alert_states(profile_id=prof.id)
         prof_alerts = compute_alerts(invs, alert_states)
@@ -91,7 +94,10 @@ def get_family_overview(
             }
         )
 
-    combined = calculate_portfolio_summary(all_unlocked_invs)
+    include_ins = bool(getattr(user, "include_insurance_in_invested", False))
+    combined = calculate_portfolio_summary(
+        all_unlocked_invs, include_insurance_in_invested=include_ins
+    )
     total_val = combined["summary"]["current_value"]
     for mb in member_breakdown:
         mb["percentage"] = (

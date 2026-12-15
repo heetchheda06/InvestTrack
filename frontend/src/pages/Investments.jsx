@@ -308,41 +308,86 @@ export default function Investments() {
           }}
           aria-label="Active tab summary"
         >
-          <div className="tab-summary-item">
-            <span className="tab-summary-label">Invested</span>
-            <span className="tab-summary-value">
-              <Amount value={tabSummary.total_invested} />
-            </span>
-          </div>
-          <div className="tab-summary-item">
-            <span className="tab-summary-label">Current Value</span>
-            <span className="tab-summary-value">
-              <Amount value={tabSummary.current_value} />
-            </span>
-          </div>
-          <div className="tab-summary-item">
-            <span className="tab-summary-label">Total P&amp;L</span>
-            <span className={`tab-summary-value ${pnlClass(tabSummary.total_pnl)}`}>
-              <Amount value={tabSummary.total_pnl} signed />{" "}
-              <span
-                className={`badge ${
-                  tabSummary.return_pct >= 0 ? "badge-gain" : "badge-loss"
-                }`}
-              >
-                <PercentValue value={tabSummary.return_pct} trend />
-              </span>
-            </span>
-          </div>
-          <div className="tab-summary-item">
-            <span className="tab-summary-label" title="Your yearly return, adjusted for when you invested">XIRR</span>
-            <span
-              className={`tab-summary-value ${
-                tabSummary.xirr !== null ? pnlClass(tabSummary.xirr) : "text-muted"
-              }`}
-            >
-              {tabSummary.xirr !== null ? <PercentValue value={tabSummary.xirr} signed /> : "—"}
-            </span>
-          </div>
+          {isLicTab ? (
+            <>
+              <div className="tab-summary-item">
+                <span className="tab-summary-label">Policies</span>
+                <span className="tab-summary-value">{items.length}</span>
+              </div>
+              <div className="tab-summary-item">
+                <span className="tab-summary-label">Total Sum Assured</span>
+                <span className="tab-summary-value">
+                  <Amount
+                    value={items.reduce((acc, it) => acc + (Number(it.sum_assured) || 0), 0)}
+                  />
+                </span>
+              </div>
+              <div className="tab-summary-item">
+                <span className="tab-summary-label">Premiums Paid So Far</span>
+                <span className="tab-summary-value">
+                  <Amount
+                    value={items.reduce((acc, it) => acc + (Number(it.metrics?.total_invested) || 0), 0)}
+                  />
+                </span>
+              </div>
+              <div className="tab-summary-item">
+                <span className="tab-summary-label">Yearly Premium</span>
+                <span className="tab-summary-value">
+                  <Amount value={tabSummary.insurance_yearly_premium ?? 0} />
+                </span>
+              </div>
+              <div className="tab-summary-item">
+                <span className="tab-summary-label">Next Premium Due</span>
+                <span className="tab-summary-value">
+                  {(() => {
+                    const dues = items
+                      .map((it) => it.metrics?.next_premium_due)
+                      .filter(Boolean)
+                      .sort();
+                    return dues.length > 0 ? formatDate(dues[0]) : "—";
+                  })()}
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="tab-summary-item">
+                <span className="tab-summary-label">Invested</span>
+                <span className="tab-summary-value">
+                  <Amount value={tabSummary.total_invested} />
+                </span>
+              </div>
+              <div className="tab-summary-item">
+                <span className="tab-summary-label">Current Value</span>
+                <span className="tab-summary-value">
+                  <Amount value={tabSummary.current_value} />
+                </span>
+              </div>
+              <div className="tab-summary-item">
+                <span className="tab-summary-label">Total P&amp;L</span>
+                <span className={`tab-summary-value ${pnlClass(tabSummary.total_pnl)}`}>
+                  <Amount value={tabSummary.total_pnl} signed />{" "}
+                  <span
+                    className={`badge ${
+                      tabSummary.return_pct >= 0 ? "badge-gain" : "badge-loss"
+                    }`}
+                  >
+                    <PercentValue value={tabSummary.return_pct} trend />
+                  </span>
+                </span>
+              </div>
+              <div className="tab-summary-item">
+                <span className="tab-summary-label" title="Your yearly return, adjusted for when you invested">XIRR</span>
+                <span
+                  className={`tab-summary-value ${
+                    tabSummary.xirr !== null ? pnlClass(tabSummary.xirr) : "text-muted"
+                  }`}
+                >
+                  {tabSummary.xirr !== null ? <PercentValue value={tabSummary.xirr} signed /> : "—"}
+                </span>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -489,22 +534,24 @@ export default function Investments() {
                           onClick={() => handleSort("total_invested")}
                           style={{ cursor: "pointer" }}
                         >
-                          Invested
+                          {isLicTab ? "Premiums Paid (Invested)" : "Invested"}
                         </th>
                         <th
                           className="text-right"
                           onClick={() => handleSort("current_value")}
                           style={{ cursor: "pointer" }}
                         >
-                          Current Value
+                          {isLicTab ? "Policy Value Now" : "Current Value"}
                         </th>
-                        <th
-                          className="text-right"
-                          onClick={() => handleSort("total_pnl")}
-                          style={{ cursor: "pointer" }}
-                        >
-                          Total P&amp;L
-                        </th>
+                        {!isLicTab && (
+                          <th
+                            className="text-right"
+                            onClick={() => handleSort("total_pnl")}
+                            style={{ cursor: "pointer" }}
+                          >
+                            Total P&amp;L
+                          </th>
+                        )}
                       </>
                     )}
 
@@ -641,44 +688,65 @@ export default function Investments() {
 
                         {!isFdTab && (
                           <>
-                            <td className="text-right" data-label="Invested">
+                            <td className="text-right" data-label={isLicTab ? "Premiums Paid" : "Invested"}>
                               <Amount value={m.total_invested} />
-                            </td>
-                            <td
-                              className="text-right"
-                              data-label="Current Value"
-                              style={{ fontWeight: 700 }}
-                            >
-                              <Amount value={m.current_value} />
-                            </td>
-                            <td
-                              className={`text-right ${pnlClass(m.total_pnl)}`}
-                              data-label="Total P&L"
-                              style={{ fontWeight: 600 }}
-                            >
-                              <div><Amount value={m.total_pnl} signed /></div>
-                              {(isUnitTab || isMfTab || isLicTab) && (
-                                <div style={{ fontSize: "0.75rem" }}>
-                                  <PercentValue value={m.return_pct} trend />
+                              {m.premium_is_manual && (
+                                <div className="text-muted" style={{ fontSize: "0.7rem" }}>
+                                  Manually set
                                 </div>
                               )}
                             </td>
+                            <td
+                              className="text-right"
+                              data-label={isLicTab ? "Policy Value Now" : "Current Value"}
+                              style={{ fontWeight: 700 }}
+                            >
+                              {m.current_value === null || m.current_value === undefined ? (
+                                <span className="text-muted">—</span>
+                              ) : (
+                                <Amount value={m.current_value} />
+                              )}
+                            </td>
+                            {!isLicTab && (
+                              <td
+                                className={`text-right ${m.total_pnl !== null && m.total_pnl !== undefined ? pnlClass(m.total_pnl) : "text-muted"}`}
+                                data-label="Total P&L"
+                                style={{ fontWeight: 600 }}
+                              >
+                                {m.total_pnl === null || m.total_pnl === undefined ? (
+                                  <span>—</span>
+                                ) : (
+                                  <>
+                                    <div><Amount value={m.total_pnl} signed /></div>
+                                    {(isUnitTab || isMfTab) && (
+                                      <div style={{ fontSize: "0.75rem" }}>
+                                        <PercentValue value={m.return_pct} trend />
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+                              </td>
+                            )}
                           </>
                         )}
 
                         {!isUnitTab && !isMfTab && !isFdTab && !isLicTab && (
                           <td className="text-right" data-label="Return %">
-                            <span
-                              className={`badge ${
-                                m.return_pct > 0
-                                  ? "badge-gain"
-                                  : m.return_pct < 0
-                                  ? "badge-loss"
-                                  : "badge-neutral"
-                              }`}
-                            >
-                              <PercentValue value={m.return_pct} trend />
-                            </span>
+                            {m.return_pct === null || m.return_pct === undefined ? (
+                              <span className="text-muted">—</span>
+                            ) : (
+                              <span
+                                className={`badge ${
+                                  m.return_pct > 0
+                                    ? "badge-gain"
+                                    : m.return_pct < 0
+                                    ? "badge-loss"
+                                    : "badge-neutral"
+                                }`}
+                              >
+                                <PercentValue value={m.return_pct} trend />
+                              </span>
+                            )}
                           </td>
                         )}
 

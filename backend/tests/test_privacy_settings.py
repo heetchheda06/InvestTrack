@@ -73,6 +73,7 @@ def test_privacy_settings_persistence_and_pin_reveal(client_and_db):
         "hide_amounts_auto_seconds": 60,
         "pin_to_reveal_amounts": False,
         "also_hide_percentages": False,
+        "include_insurance_in_invested": False,
     }
 
     # 2. Update & persist
@@ -89,6 +90,7 @@ def test_privacy_settings_persistence_and_pin_reveal(client_and_db):
         "hide_amounts_auto_seconds": 30,
         "pin_to_reveal_amounts": True,
         "also_hide_percentages": True,
+        "include_insurance_in_invested": False,
     }
     assert client.get("/api/auth/privacy-settings").json()["hide_amounts_auto_seconds"] == 30
 

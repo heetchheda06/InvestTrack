@@ -67,6 +67,14 @@ class InvestmentBase(BaseModel):
     premium_frequency: Optional[PremiumFrequency] = None
     premium_due_months_json: Optional[str] = None
     premium_due_day: Optional[int] = Field(default=None, ge=1, le=31)
+    premium_paid_up_to: Optional[date] = None
+    premium_manual_total: Optional[float] = Field(default=None, ge=0)
+    premium_overrides_json: Optional[str] = None
+    premium_due_months_json: Optional[str] = None
+    premium_due_day: Optional[int] = Field(default=None, ge=1, le=31)
+    premium_paid_up_to: Optional[date] = None
+    premium_manual_total: Optional[float] = Field(default=None, ge=0)
+    premium_overrides_json: Optional[str] = None
     # Mutual Fund fields
     folio_number: Optional[str] = Field(default=None, max_length=80)
     invested_amount: Optional[float] = Field(default=None, ge=0)
@@ -148,6 +156,14 @@ class InvestmentUpdate(BaseModel):
     premium_frequency: Optional[PremiumFrequency] = None
     premium_due_months_json: Optional[str] = None
     premium_due_day: Optional[int] = Field(default=None, ge=1, le=31)
+    premium_paid_up_to: Optional[date] = None
+    premium_manual_total: Optional[float] = Field(default=None, ge=0)
+    premium_overrides_json: Optional[str] = None
+    premium_due_months_json: Optional[str] = None
+    premium_due_day: Optional[int] = Field(default=None, ge=1, le=31)
+    premium_paid_up_to: Optional[date] = None
+    premium_manual_total: Optional[float] = Field(default=None, ge=0)
+    premium_overrides_json: Optional[str] = None
     # Mutual Fund fields
     folio_number: Optional[str] = Field(default=None, max_length=80)
     invested_amount: Optional[float] = Field(default=None, ge=0)
@@ -216,11 +232,12 @@ class InvestmentMetricsSchema(BaseModel):
     units_held: float
     average_buy_price: Optional[float] = None
     cost_basis: float
-    current_value: float
+    current_value: Optional[float] = None
     realised_pnl: float
-    unrealised_pnl: float
-    total_pnl: float
-    return_pct: float
+    unrealised_pnl: Optional[float] = None
+    total_pnl: Optional[float] = None
+    return_pct: Optional[float] = None
+    has_current_value: bool = True
     xirr: Optional[float] = None
     xirr_is_approximate: bool = False
     next_premium_due: Optional[date] = None
@@ -228,6 +245,10 @@ class InvestmentMetricsSchema(BaseModel):
     premium_due_day: Optional[int] = None
     premium_per_year: Optional[float] = None
     premiums_remaining: Optional[int] = None
+    premiums_paid_count: Optional[int] = None
+    last_premium_paid_date: Optional[date] = None
+    premium_is_manual: bool = False
+    missing_premium_data: bool = False
     next_sip_date: Optional[date] = None
     fd_maturity_amount: Optional[float] = None
     fd_interest_earned: Optional[float] = None
@@ -298,3 +319,4 @@ class TransactionResponse(BaseModel):
 
 class InvestmentDetailResponse(InvestmentResponse):
     transactions: list[TransactionResponse] = []
+    premium_history: list[dict] = []

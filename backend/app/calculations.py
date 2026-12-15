@@ -45,18 +45,23 @@ class InvestmentMetrics:
     units_held: float
     average_buy_price: Optional[float]
     cost_basis: float
-    current_value: float
+    current_value: Optional[float]
     realised_pnl: float
-    unrealised_pnl: float
-    total_pnl: float
-    return_pct: float
+    unrealised_pnl: Optional[float]
+    total_pnl: Optional[float]
+    return_pct: Optional[float]
     xirr: Optional[float]
     xirr_is_approximate: bool = False
+    has_current_value: bool = True
     next_premium_due: Optional[date] = None
     premium_due_months: Optional[dict[str, float]] = None
     premium_due_day: Optional[int] = None
     premium_per_year: Optional[float] = None
     premiums_remaining: Optional[int] = None
+    premiums_paid_count: Optional[int] = None
+    last_premium_paid_date: Optional[date] = None
+    premium_is_manual: bool = False
+    missing_premium_data: bool = False
     next_sip_date: Optional[date] = None
     fd_maturity_amount: Optional[float] = None
     fd_interest_earned: Optional[float] = None
@@ -70,19 +75,49 @@ def today_ist() -> date:
     return datetime.now(IST).date()
 
 
+def _to_date(val: Any) -> Optional[date]:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    if isinstance(val, str):
+        try:
+            return date.fromisoformat(val[:10])
+        except ValueError:
+            return None
+    return None
+
+
 def compute_insurance_schedule(
     investment: Any,
     transactions: Iterable[Any] = (),
     as_of_date: Optional[date] = None,
 ) -> dict[str, Any]:
-    """Compute due months, due day, yearly premium, next due date (IST), and remaining count."""
+    """Compute due months, due day, yearly premium, next due date (IST), remaining count, and paid-so-far history."""
     ref_date = as_of_date or today_ist()
     freq = (_get(investment, "premium_frequency") or "").lower()
-    start_d = _get(investment, "start_date")
-    maturity_d = _get(investment, "maturity_date")
+    start_d = _to_date(_get(investment, "start_date"))
+    maturity_d = _to_date(_get(investment, "maturity_date"))
     prem_amt = _get(investment, "premium_amount")
     due_day = _get(investment, "premium_due_day") or (start_d.day if start_d else 1)
     due_day = max(1, min(31, int(due_day)))
+    paid_up_to_d = _to_date(_get(investment, "premium_paid_up_to"))
+    manual_total_raw = _get(investment, "premium_manual_total")
+    manual_total = float(manual_total_raw) if manual_total_raw is not None else None
+
+    raw_overrides = _get(investment, "premium_overrides_json")
+    overrides: dict[str, dict[str, Any]] = {}
+    if raw_overrides:
+        try:
+            parsed_ov = json.loads(raw_overrides) if isinstance(raw_overrides, str) else raw_overrides
+            if isinstance(parsed_ov, dict):
+                for k, v in parsed_ov.items():
+                    if isinstance(v, dict):
+                        overrides[str(k)[:10]] = v
+        except Exception:
+            overrides = {}
 
     raw_json = _get(investment, "premium_due_months_json")
     due_months_map: dict[int, float] = {}
@@ -112,29 +147,123 @@ def compute_insurance_schedule(
                     due_months_map[m] = float(prem_amt or 0.0)
                     cur_m += step
 
+    # Map recorded "premium" transactions by date
+    recorded_tx_by_date: dict[str, float] = {}
+    recorded_dates: list[date] = []
+    for tx in transactions:
+        if _get(tx, "type") == "premium":
+            tx_d = _to_date(_get(tx, "date"))
+            if tx_d is not None:
+                amt = float(_get(tx, "amount") or 0.0) + float(_get(tx, "fees") or 0.0)
+                iso = tx_d.isoformat()
+                recorded_tx_by_date[iso] = recorded_tx_by_date.get(iso, 0.0) + amt
+                recorded_dates.append(tx_d)
+    recorded_dates.sort()
+
+    def _build_single_history() -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        used_dates: set[str] = set()
+        if start_d is not None and start_d <= ref_date and (maturity_d is None or start_d <= maturity_d):
+            iso = start_d.isoformat()
+            used_dates.add(iso)
+            if iso in recorded_tx_by_date:
+                items.append({"date": iso, "amount": round(recorded_tx_by_date[iso], 2), "status": "paid"})
+            elif iso in overrides:
+                ov = overrides[iso]
+                st = ov.get("status") or "assumed_paid"
+                amt = float(ov["amount"]) if ov.get("amount") is not None else float(prem_amt or 0.0)
+                items.append({"date": iso, "amount": round(amt, 2), "status": st})
+            elif paid_up_to_d is not None and start_d > paid_up_to_d:
+                items.append({"date": iso, "amount": round(float(prem_amt or 0.0), 2), "status": "missed"})
+            else:
+                items.append({"date": iso, "amount": round(float(prem_amt or 0.0), 2), "status": "assumed_paid"})
+        for iso, amt in sorted(recorded_tx_by_date.items()):
+            if iso not in used_dates:
+                items.append({"date": iso, "amount": round(amt, 2), "status": "paid"})
+        items.sort(key=lambda x: x["date"])
+        return items
+
     if freq == "single" or (prem_amt is not None and float(prem_amt) == 0 and not due_months_map):
+        history = _build_single_history() if freq == "single" else []
+        paid_items = [h for h in history if h["status"] in ("paid", "assumed_paid")]
+        calc_total = round(sum(h["amount"] for h in paid_items), 2)
+        final_total = round(manual_total, 2) if manual_total is not None else calc_total
+        last_paid_d = _to_date(paid_items[-1]["date"]) if paid_items else None
+        missing_data = bool(
+            freq == "single"
+            and manual_total is None
+            and start_d is None
+            and not recorded_tx_by_date
+        )
         return {
             "due_months": {},
             "due_day": due_day,
             "premium_per_year": 0.0,
             "next_premium_due": None,
             "premiums_remaining": 0,
+            "total_invested": final_total,
+            "premiums_paid_count": len(paid_items),
+            "last_premium_paid_date": last_paid_d,
+            "premium_is_manual": manual_total is not None,
+            "missing_premium_data": missing_data,
+            "premium_history": history,
         }
 
     prem_per_year = round(sum(due_months_map.values()), 2) if due_months_map else None
 
+    # Build virtual premium history from start_d up to min(ref_date, maturity_d)
+    history: list[dict[str, Any]] = []
+    used_dates: set[str] = set()
+    end_bound = min(ref_date, maturity_d) if maturity_d is not None else ref_date
+    if start_d is not None and due_months_map and start_d <= end_bound:
+        cy, cm = start_d.year, start_d.month
+        while (cy, cm) <= (end_bound.year, end_bound.month):
+            if cm in due_months_map:
+                last_dom = calendar.monthrange(cy, cm)[1]
+                cand = date(cy, cm, min(due_day, last_dom))
+                if cand >= start_d and cand <= end_bound:
+                    iso = cand.isoformat()
+                    used_dates.add(iso)
+                    default_amt = float(due_months_map[cm])
+                    if iso in recorded_tx_by_date:
+                        history.append({"date": iso, "amount": round(recorded_tx_by_date[iso], 2), "status": "paid"})
+                    elif iso in overrides:
+                        ov = overrides[iso]
+                        ov_status = ov.get("status")
+                        amt = float(ov["amount"]) if ov.get("amount") is not None else default_amt
+                        st = ov_status if ov_status in ("missed", "paid", "assumed_paid") else "assumed_paid"
+                        history.append({"date": iso, "amount": round(amt, 2), "status": st})
+                    elif paid_up_to_d is not None and cand > paid_up_to_d:
+                        history.append({"date": iso, "amount": round(default_amt, 2), "status": "missed"})
+                    else:
+                        history.append({"date": iso, "amount": round(default_amt, 2), "status": "assumed_paid"})
+            cm += 1
+            if cm > 12:
+                cm = 1
+                cy += 1
+
+    # Include any recorded premium transactions outside scheduled dates
+    for iso, amt in sorted(recorded_tx_by_date.items()):
+        if iso not in used_dates:
+            history.append({"date": iso, "amount": round(amt, 2), "status": "paid"})
+    history.sort(key=lambda x: x["date"])
+
+    paid_items = [h for h in history if h["status"] in ("paid", "assumed_paid")]
+    calc_total = round(sum(h["amount"] for h in paid_items), 2)
+    final_total = round(manual_total, 2) if manual_total is not None else calc_total
+    last_paid_d = _to_date(paid_items[-1]["date"]) if paid_items else None
+    missing_data = bool(
+        manual_total is None
+        and not recorded_tx_by_date
+        and (start_d is None or not due_months_map)
+    )
+
     next_due: Optional[date] = None
     remaining: Optional[int] = None
     if due_months_map and (maturity_d is None or maturity_d >= ref_date):
-        prem_dates = sorted(
-            _get(tx, "date")
-            for tx in transactions
-            if _get(tx, "type") == "premium" and _get(tx, "date") is not None
-        )
-        # Imported policies without payment history are assumed paid up to date (>= ref_date).
         search_from = ref_date
-        if prem_dates:
-            last_paid = prem_dates[-1]
+        if recorded_dates:
+            last_paid = recorded_dates[-1]
             if last_paid >= ref_date:
                 search_from = last_paid + timedelta(days=1)
 
@@ -175,6 +304,12 @@ def compute_insurance_schedule(
         "premium_per_year": prem_per_year,
         "next_premium_due": next_due,
         "premiums_remaining": remaining,
+        "total_invested": final_total,
+        "premiums_paid_count": len(paid_items),
+        "last_premium_paid_date": last_paid_d,
+        "premium_is_manual": manual_total is not None,
+        "missing_premium_data": missing_data,
+        "premium_history": history,
     }
 
 
@@ -816,39 +951,73 @@ def calculate_investment_metrics(
                     fd_calc_method=eff_method,
                     day_count_basis=eff_basis,
                 )
-    else:
-        # LIC and other: manual value, falling back to remaining invested (cost_basis)
-        if manual_value is not None:
-            current_value = float(manual_value)
-        else:
-            current_value = cost_basis
-
-    unrealised_pnl = current_value - cost_basis
-    total_pnl = realised_pnl + unrealised_pnl
-    return_pct = (total_pnl / total_invested * 100.0) if total_invested > 0 else 0.0
-
-    # XIRR with today's current value as final inflow
-    xirr_flows = list(cash_flows)
-    if asset_type == "fd" and _get(investment, "start_date") is None and not fd_deposit_lots:
-        xirr_val = None
-    else:
-        if current_value > 0:
-            xirr_flows.append((ref_date, current_value))
-        xirr_val = calculate_xirr(xirr_flows, as_of_date=ref_date)
-
-    # Next Insurance premium due date & schedule
+    has_current_value = True
     next_premium_due: Optional[date] = None
     premium_due_months: Optional[dict[str, float]] = None
     premium_due_day: Optional[int] = None
     premium_per_year: Optional[float] = None
     premiums_remaining: Optional[int] = None
+    premiums_paid_count: Optional[int] = None
+    last_premium_paid_date: Optional[date] = None
+    premium_is_manual: bool = False
+    missing_premium_data: bool = False
+
     if asset_type == "lic":
         sched = compute_insurance_schedule(investment, sorted_txs, as_of_date=ref_date)
+        total_invested = float(sched["total_invested"])
+        cost_basis = max(0.0, total_invested - total_returned)
         next_premium_due = sched["next_premium_due"]
         premium_due_months = sched["due_months"] or None
         premium_due_day = sched["due_day"]
         premium_per_year = sched["premium_per_year"]
         premiums_remaining = sched["premiums_remaining"]
+        premiums_paid_count = sched["premiums_paid_count"]
+        last_premium_paid_date = sched["last_premium_paid_date"]
+        premium_is_manual = sched["premium_is_manual"]
+        missing_premium_data = sched["missing_premium_data"]
+
+        if manual_value is not None:
+            current_value: Optional[float] = float(manual_value)
+            unrealised_pnl: Optional[float] = current_value - cost_basis
+            total_pnl: Optional[float] = realised_pnl + unrealised_pnl
+            return_pct: Optional[float] = (total_pnl / total_invested * 100.0) if total_invested > 0 else 0.0
+            xirr_flows = list(cash_flows)
+            if not xirr_flows and sched["premium_history"]:
+                for h in sched["premium_history"]:
+                    if h["status"] in ("paid", "assumed_paid") and h["amount"] > 0:
+                        hd = _to_date(h["date"])
+                        if hd is not None:
+                            xirr_flows.append((hd, -float(h["amount"])))
+            if current_value > 0:
+                xirr_flows.append((ref_date, current_value))
+            xirr_val = calculate_xirr(xirr_flows, as_of_date=ref_date)
+        else:
+            has_current_value = False
+            current_value = None
+            unrealised_pnl = None
+            total_pnl = None
+            return_pct = None
+            xirr_val = None
+    else:
+        if asset_type == "other":
+            # Other: manual value, falling back to remaining invested (cost_basis)
+            if manual_value is not None:
+                current_value = float(manual_value)
+            else:
+                current_value = cost_basis
+
+        unrealised_pnl = current_value - cost_basis
+        total_pnl = realised_pnl + unrealised_pnl
+        return_pct = (total_pnl / total_invested * 100.0) if total_invested > 0 else 0.0
+
+        # XIRR with today's current value as final inflow
+        xirr_flows = list(cash_flows)
+        if asset_type == "fd" and _get(investment, "start_date") is None and not fd_deposit_lots:
+            xirr_val = None
+        else:
+            if current_value is not None and current_value > 0:
+                xirr_flows.append((ref_date, current_value))
+            xirr_val = calculate_xirr(xirr_flows, as_of_date=ref_date)
 
     return InvestmentMetrics(
         investment_id=inv_id,
@@ -857,18 +1026,23 @@ def calculate_investment_metrics(
         units_held=round(units_held, 6),
         average_buy_price=average_buy_price,
         cost_basis=round(cost_basis, 2),
-        current_value=round(current_value, 2),
+        current_value=round(current_value, 2) if current_value is not None else None,
         realised_pnl=round(realised_pnl, 2),
-        unrealised_pnl=round(unrealised_pnl, 2),
-        total_pnl=round(total_pnl, 2),
-        return_pct=round(return_pct, 2),
+        unrealised_pnl=round(unrealised_pnl, 2) if unrealised_pnl is not None else None,
+        total_pnl=round(total_pnl, 2) if total_pnl is not None else None,
+        return_pct=round(return_pct, 2) if return_pct is not None else None,
         xirr=xirr_val,
         xirr_is_approximate=xirr_is_approximate,
+        has_current_value=has_current_value,
         next_premium_due=next_premium_due,
         premium_due_months=premium_due_months,
         premium_due_day=premium_due_day,
         premium_per_year=premium_per_year,
         premiums_remaining=premiums_remaining,
+        premiums_paid_count=premiums_paid_count,
+        last_premium_paid_date=last_premium_paid_date,
+        premium_is_manual=premium_is_manual,
+        missing_premium_data=missing_premium_data,
         next_sip_date=next_sip_date,
         fd_maturity_amount=fd_maturity_amount,
         fd_interest_earned=fd_interest_earned,
@@ -879,6 +1053,7 @@ def calculate_investment_metrics(
 def calculate_portfolio_summary(
     investments: Sequence[Any],
     as_of_date: Optional[date] = None,
+    include_insurance_in_invested: bool = False,
 ) -> dict[str, Any]:
     """Compute portfolio-wide totals, allocation, gainers/losers, monthly invested, and alerts."""
     ref_date = as_of_date or date.today()
@@ -898,18 +1073,45 @@ def calculate_portfolio_summary(
     upcoming_premiums: list[dict[str, Any]] = []
     active_sips_count = 0
     active_sips_monthly_total = 0.0
+    insurance_premiums_paid = 0.0
+    insurance_yearly_premium = 0.0
 
     for inv in investments:
         txs = _get(inv, "transactions", []) or []
         metrics = calculate_investment_metrics(inv, txs, as_of_date=ref_date)
 
-        total_invested += metrics.total_invested
-        total_returned += metrics.total_returned
-        total_current_value += metrics.current_value
-        total_realised_pnl += metrics.realised_pnl
-        total_unrealised_pnl += metrics.unrealised_pnl
-
         asset_type = _get(inv, "asset_type", "other")
+        if asset_type == "lic":
+            insurance_premiums_paid += metrics.total_invested
+            if (_get(inv, "status", "active") or "active") != "closed" and metrics.premium_per_year:
+                insurance_yearly_premium += metrics.premium_per_year
+
+            if metrics.has_current_value and metrics.current_value is not None:
+                total_invested += metrics.total_invested
+                total_returned += metrics.total_returned
+                total_current_value += metrics.current_value
+                total_realised_pnl += metrics.realised_pnl
+                total_unrealised_pnl += metrics.unrealised_pnl or 0.0
+                if asset_type not in allocation_map:
+                    allocation_map[asset_type] = {"current_value": 0.0, "total_invested": 0.0}
+                allocation_map[asset_type]["current_value"] += metrics.current_value
+                allocation_map[asset_type]["total_invested"] += metrics.total_invested
+            elif include_insurance_in_invested:
+                total_invested += metrics.total_invested
+                if asset_type not in allocation_map:
+                    allocation_map[asset_type] = {"current_value": 0.0, "total_invested": 0.0}
+                allocation_map[asset_type]["total_invested"] += metrics.total_invested
+        else:
+            total_invested += metrics.total_invested
+            total_returned += metrics.total_returned
+            total_current_value += metrics.current_value or 0.0
+            total_realised_pnl += metrics.realised_pnl
+            total_unrealised_pnl += metrics.unrealised_pnl or 0.0
+            if asset_type not in allocation_map:
+                allocation_map[asset_type] = {"current_value": 0.0, "total_invested": 0.0}
+            allocation_map[asset_type]["current_value"] += metrics.current_value or 0.0
+            allocation_map[asset_type]["total_invested"] += metrics.total_invested
+
         if (
             asset_type == "mutual_fund"
             and _get(inv, "sip_status") == "active"
@@ -922,12 +1124,8 @@ def calculate_portfolio_summary(
                 months_per_sip = FREQUENCY_MONTHS.get(sip_freq, 1)
                 active_sips_monthly_total += sip_amt / months_per_sip
 
-        if asset_type not in allocation_map:
-            allocation_map[asset_type] = {"current_value": 0.0, "total_invested": 0.0}
-        allocation_map[asset_type]["current_value"] += metrics.current_value
-        allocation_map[asset_type]["total_invested"] += metrics.total_invested
-
-        if not txs and metrics.total_invested > 0:
+        include_flows = asset_type != "lic" or metrics.has_current_value
+        if include_flows and not txs and metrics.total_invested > 0:
             synth_date = (
                 _get(inv, "sip_start_date") or _get(inv, "start_date") or ref_date
             )
@@ -946,28 +1144,31 @@ def calculate_portfolio_summary(
 
             if tx_type in OUTFLOW_TYPES:
                 outflow = amount + fees
-                all_cash_flows.append((tx_date, -outflow))
-                month_key = tx_date.strftime("%Y-%m")
-                monthly_map[month_key] = monthly_map.get(month_key, 0.0) + outflow
+                if include_flows:
+                    all_cash_flows.append((tx_date, -outflow))
+                    month_key = tx_date.strftime("%Y-%m")
+                    monthly_map[month_key] = monthly_map.get(month_key, 0.0) + outflow
                 if tx_type == "premium":
                     if last_premium_date is None or tx_date >= last_premium_date:
                         last_premium_date = tx_date
                         last_premium_amount = amount
             elif tx_type in INFLOW_TYPES:
-                all_cash_flows.append((tx_date, amount - fees))
+                if include_flows:
+                    all_cash_flows.append((tx_date, amount - fees))
 
-        enriched_items.append(
-            {
-                "id": _get(inv, "id"),
-                "name": _get(inv, "name"),
-                "asset_type": asset_type,
-                "symbol": _get(inv, "symbol"),
-                "current_value": metrics.current_value,
-                "total_invested": metrics.total_invested,
-                "total_pnl": metrics.total_pnl,
-                "return_pct": metrics.return_pct,
-            }
-        )
+        if asset_type != "lic" or metrics.has_current_value:
+            enriched_items.append(
+                {
+                    "id": _get(inv, "id"),
+                    "name": _get(inv, "name"),
+                    "asset_type": asset_type,
+                    "symbol": _get(inv, "symbol"),
+                    "current_value": metrics.current_value,
+                    "total_invested": metrics.total_invested,
+                    "total_pnl": metrics.total_pnl,
+                    "return_pct": metrics.return_pct,
+                }
+            )
 
         # Alerts: FD / LIC maturities in next 90 days
         maturity_date = _get(inv, "maturity_date")
@@ -1065,6 +1266,9 @@ def calculate_portfolio_summary(
             "investment_count": len(investments),
             "active_sips_count": active_sips_count,
             "active_sips_monthly_total": round(active_sips_monthly_total, 2),
+            "insurance_premiums_paid": round(insurance_premiums_paid, 2),
+            "insurance_yearly_premium": round(insurance_yearly_premium, 2),
+            "include_insurance_in_invested": include_insurance_in_invested,
         },
         "allocation": allocation,
         "top_gainers": gainers,

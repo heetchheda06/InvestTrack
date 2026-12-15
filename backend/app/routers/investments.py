@@ -1,9 +1,15 @@
+import json
 from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from ..calculations import calculate_fd_maturity, calculate_investment_metrics, diff_tenure
+from ..calculations import (
+    calculate_fd_maturity,
+    calculate_investment_metrics,
+    compute_insurance_schedule,
+    diff_tenure,
+)
 from ..schemas import (
     AssetType,
     InvestmentCreate,
@@ -63,6 +69,9 @@ def _serialize_investment(inv) -> InvestmentResponse:
         premium_frequency=inv.premium_frequency,
         premium_due_months_json=getattr(inv, "premium_due_months_json", None),
         premium_due_day=getattr(inv, "premium_due_day", None),
+        premium_paid_up_to=getattr(inv, "premium_paid_up_to", None),
+        premium_manual_total=getattr(inv, "premium_manual_total", None),
+        premium_overrides_json=getattr(inv, "premium_overrides_json", None),
         folio_number=getattr(inv, "folio_number", None),
         invested_amount=getattr(inv, "invested_amount", None),
         sip_status=getattr(inv, "sip_status", None),
@@ -114,9 +123,9 @@ def list_investments(
         "name": lambda x: x.name.lower(),
         "asset_type": lambda x: x.asset_type,
         "total_invested": lambda x: x.metrics.total_invested,
-        "current_value": lambda x: x.metrics.current_value,
-        "total_pnl": lambda x: x.metrics.total_pnl,
-        "return_pct": lambda x: x.metrics.return_pct,
+        "current_value": lambda x: x.metrics.current_value if x.metrics.current_value is not None else float("-inf"),
+        "total_pnl": lambda x: x.metrics.total_pnl if x.metrics.total_pnl is not None else float("-inf"),
+        "return_pct": lambda x: x.metrics.return_pct if x.metrics.return_pct is not None else float("-inf"),
         "created_at": lambda x: x.created_at,
     }
     key_fn = sort_key_map.get(sort_by)
@@ -207,7 +216,11 @@ def get_investment(
         )
         for tx in sorted(inv.transactions, key=lambda t: (t.date, t.id), reverse=True)
     ]
-    return InvestmentDetailResponse(**base.model_dump(), transactions=txs)
+    premium_history: list[dict] = []
+    if inv.asset_type == "lic":
+        sched = compute_insurance_schedule(inv, inv.transactions or [])
+        premium_history = sched.get("premium_history", [])
+    return InvestmentDetailResponse(**base.model_dump(), transactions=txs, premium_history=premium_history)
 
 
 @router.put("/{investment_id}", response_model=InvestmentResponse)
@@ -352,6 +365,69 @@ def mark_premium_paid(
     )
     refreshed = store.get_investment(investment_id, profile_id=profile.id)
     return _serialize_investment(refreshed)
+
+
+@router.post("/{investment_id}/premium-adjustment", response_model=InvestmentDetailResponse)
+def adjust_insurance_premium_schedule(
+    investment_id: int,
+    payload: dict,
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
+    inv = store.get_investment(investment_id, profile_id=profile.id)
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
+    if inv.asset_type != "lic":
+        raise HTTPException(status_code=400, detail="Only insurance policies support premium adjustments.")
+
+    updates: dict = {}
+    if "premium_paid_up_to" in payload:
+        val = payload.get("premium_paid_up_to")
+        if val in (None, ""):
+            updates["premium_paid_up_to"] = None
+        else:
+            from datetime import date as _date
+            try:
+                updates["premium_paid_up_to"] = _date.fromisoformat(str(val)[:10])
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid premium_paid_up_to date.")
+
+    if "premium_manual_total" in payload:
+        val = payload.get("premium_manual_total")
+        if val in (None, ""):
+            updates["premium_manual_total"] = None
+        else:
+            num = float(val)
+            if num < 0:
+                raise HTTPException(status_code=400, detail="Manual total cannot be negative.")
+            updates["premium_manual_total"] = round(num, 2)
+
+    if "date_override" in payload and isinstance(payload["date_override"], dict):
+        ov_req = payload["date_override"]
+        d_str = str(ov_req.get("date") or "")[:10]
+        if not d_str:
+            raise HTTPException(status_code=400, detail="Date is required for override.")
+        try:
+            overrides = json.loads(inv.premium_overrides_json) if inv.premium_overrides_json else {}
+            if not isinstance(overrides, dict):
+                overrides = {}
+        except Exception:
+            overrides = {}
+
+        if ov_req.get("clear"):
+            overrides.pop(d_str, None)
+        else:
+            entry = dict(overrides.get(d_str) or {})
+            if "status" in ov_req and ov_req["status"] in ("missed", "paid", "assumed_paid"):
+                entry["status"] = ov_req["status"]
+            if "amount" in ov_req and ov_req["amount"] is not None:
+                entry["amount"] = round(float(ov_req["amount"]), 2)
+            overrides[d_str] = entry
+        updates["premium_overrides_json"] = json.dumps(overrides) if overrides else None
+
+    if updates:
+        store.update_investment(investment_id, updates)
+    return get_investment(investment_id, profile=profile, store=store)
 
 
 @router.delete("/{investment_id}", status_code=status.HTTP_204_NO_CONTENT)

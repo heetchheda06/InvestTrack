@@ -679,6 +679,7 @@ def export_all_investments(
         category=req.category,
         include_closed=req.include_closed,
         mask_numbers=req.mask_numbers,
+        include_insurance_in_invested=bool(getattr(user, "include_insurance_in_invested", False)),
     )
 
     file_pw = req.file_password.strip() if req.file_password and req.file_password.strip() else None

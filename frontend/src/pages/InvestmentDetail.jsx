@@ -34,6 +34,11 @@ export default function InvestmentDetail() {
   const [editingTx, setEditingTx] = useState(null);
   const [deletingTx, setDeletingTx] = useState(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
+  const [paidUpToInput, setPaidUpToInput] = useState("");
+  const [manualTotalInput, setManualTotalInput] = useState("");
+  const [editingPremDate, setEditingPremDate] = useState(null);
+  const [editingPremAmt, setEditingPremAmt] = useState("");
+  const [premSaving, setPremSaving] = useState(false);
 
   const loadDetail = async () => {
     setLoading(true);
@@ -44,6 +49,12 @@ export default function InvestmentDetail() {
       const isUnit = UNIT_BASED_TYPES.has(data.asset_type);
       setQuickVal(
         isUnit ? data.current_price ?? "" : data.current_value ?? ""
+      );
+      setPaidUpToInput(data.premium_paid_up_to || "");
+      setManualTotalInput(
+        data.premium_manual_total !== null && data.premium_manual_total !== undefined
+          ? String(data.premium_manual_total)
+          : ""
       );
     } catch (err) {
       setError(err.message);
@@ -188,19 +199,52 @@ export default function InvestmentDetail() {
       {/* Stats */}
       <div className="kpi-grid">
         <div className="card">
-          <div className="kpi-label">Total Invested</div>
+          <div
+            className="kpi-label"
+            title={
+              inv.asset_type === "lic"
+                ? "Calculated from your premium schedule. Edit it if your payments were different."
+                : undefined
+            }
+          >
+            {inv.asset_type === "lic"
+              ? m.premium_is_manual
+                ? "Premiums paid (Manually set)"
+                : "Premiums paid (estimated)"
+              : "Total Invested"}
+          </div>
           <div className="kpi-value"><Amount value={m.total_invested} /></div>
-          <div className="kpi-sub">Returned: <Amount value={m.total_returned} /></div>
+          <div className="kpi-sub">
+            {inv.asset_type === "lic" ? (
+              <>
+                {m.premiums_paid_count ?? 0} paid
+                {m.last_premium_paid_date ? ` · Last: ${formatDate(m.last_premium_paid_date)}` : ""}
+                {m.missing_premium_data ? " · Add start date & frequency to estimate" : ""}
+              </>
+            ) : (
+              <>Returned: <Amount value={m.total_returned} /></>
+            )}
+          </div>
         </div>
 
         <div className="card">
-          <div className="kpi-label">Current Value</div>
-          <div className="kpi-value"><Amount value={m.current_value} /></div>
+          <div className="kpi-label">
+            {inv.asset_type === "lic" ? "Policy value now" : "Current Value"}
+          </div>
+          <div className="kpi-value">
+            {m.current_value === null || m.current_value === undefined ? (
+              <span className="text-muted">—</span>
+            ) : (
+              <Amount value={m.current_value} />
+            )}
+          </div>
           <div className="kpi-sub">
             {isUnit ? (
               <>{m.units_held} units @ avg <Amount value={m.average_buy_price} /></>
             ) : inv.asset_type === "fd" && !inv.start_date && inv.current_value === null ? (
               "Add a start date to see accrued interest"
+            ) : inv.asset_type === "lic" && (m.current_value === null || m.current_value === undefined) ? (
+              "Insurance is for protection; value stays blank unless you enter one."
             ) : (
               <>Cost basis: <Amount value={m.cost_basis} /></>
             )}
@@ -209,19 +253,25 @@ export default function InvestmentDetail() {
 
         <div className="card">
           <div className="kpi-label">Total P&amp;L</div>
-          <div className={`kpi-value ${pnlClass(m.total_pnl)}`}>
-            <Amount value={m.total_pnl} signed />
+          <div className={`kpi-value ${m.total_pnl !== null && m.total_pnl !== undefined ? pnlClass(m.total_pnl) : "text-muted"}`}>
+            {m.total_pnl === null || m.total_pnl === undefined ? "—" : <Amount value={m.total_pnl} signed />}
           </div>
           <div className="kpi-sub">
-            Realised <Amount value={m.realised_pnl} signed /> • Unrealised{" "}
-            <Amount value={m.unrealised_pnl} signed />
+            {m.total_pnl === null || m.total_pnl === undefined ? (
+              "Not shown without a policy value"
+            ) : (
+              <>
+                Realised <Amount value={m.realised_pnl} signed /> • Unrealised{" "}
+                <Amount value={m.unrealised_pnl} signed />
+              </>
+            )}
           </div>
         </div>
 
         <div className="card">
           <div className="kpi-label">Return % / XIRR</div>
-          <div className={`kpi-value ${pnlClass(m.return_pct)}`}>
-            <PercentValue value={m.return_pct} trend />
+          <div className={`kpi-value ${m.return_pct !== null && m.return_pct !== undefined ? pnlClass(m.return_pct) : "text-muted"}`}>
+            {m.return_pct === null || m.return_pct === undefined ? "—" : <PercentValue value={m.return_pct} trend />}
           </div>
           <div
             className="kpi-sub"
@@ -467,6 +517,214 @@ export default function InvestmentDetail() {
                     </button>
                   </div>
                 )}
+
+                {/* Premium history & schedule adjustments */}
+                <div style={{ marginTop: "0.75rem", paddingTop: "0.75rem", borderTop: "1px solid var(--border)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem", marginBottom: "0.75rem" }}>
+                    <div>
+                      <strong style={{ fontSize: "0.95rem" }}>Premium history</strong>
+                      <div className="text-muted" style={{ fontSize: "0.78rem" }}>
+                        Generated from your schedule up to today. Mark any missed payment or adjust past amounts.
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
+                      <label className="text-muted" style={{ fontSize: "0.78rem" }}>
+                        Paid up to:
+                      </label>
+                      <input
+                        type="date"
+                        className="input"
+                        style={{ width: "auto", padding: "0.3rem 0.5rem", fontSize: "0.82rem" }}
+                        value={paidUpToInput}
+                        onChange={(e) => setPaidUpToInput(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={premSaving}
+                        onClick={async () => {
+                          setPremSaving(true);
+                          try {
+                            await api.adjustPremiumSchedule(inv.id, {
+                              premium_paid_up_to: paidUpToInput || null,
+                            });
+                            showToast("Premium paid-up-to date saved.");
+                            loadDetail();
+                          } catch (err) {
+                            showToast(err.message, "error");
+                          } finally {
+                            setPremSaving(false);
+                          }
+                        }}
+                      >
+                        Save
+                      </button>
+                      <label className="text-muted" style={{ fontSize: "0.78rem", marginLeft: 4 }}>
+                        My total paid (₹):
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        className="input"
+                        placeholder="Auto"
+                        style={{ width: 110, padding: "0.3rem 0.5rem", fontSize: "0.82rem" }}
+                        value={manualTotalInput}
+                        onChange={(e) => setManualTotalInput(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={premSaving}
+                        onClick={async () => {
+                          setPremSaving(true);
+                          try {
+                            await api.adjustPremiumSchedule(inv.id, {
+                              premium_manual_total: manualTotalInput === "" ? null : Number(manualTotalInput),
+                            });
+                            showToast(manualTotalInput === "" ? "Reset to estimated total." : "Manual total saved.");
+                            loadDetail();
+                          } catch (err) {
+                            showToast(err.message, "error");
+                          } finally {
+                            setPremSaving(false);
+                          }
+                        }}
+                      >
+                        {manualTotalInput === "" ? "Use estimated" : "Set total"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {Array.isArray(inv.premium_history) && inv.premium_history.length > 0 ? (
+                    <div className="table-wrap" style={{ maxHeight: 280, overflowY: "auto" }}>
+                      <table className="table">
+                        <thead>
+                          <tr>
+                            <th>Due Date</th>
+                            <th className="text-right">Amount</th>
+                            <th>Status</th>
+                            <th className="text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {[...inv.premium_history].reverse().map((item) => {
+                            const isEditingAmt = editingPremDate === item.date;
+                            const badgeCls =
+                              item.status === "paid"
+                                ? "badge-gain"
+                                : item.status === "missed"
+                                ? "badge-loss"
+                                : "badge-neutral";
+                            const statusLabel =
+                              item.status === "paid"
+                                ? "Paid"
+                                : item.status === "missed"
+                                ? "Missed"
+                                : "Assumed paid";
+                            return (
+                              <tr key={item.date}>
+                                <td>{formatDate(item.date)}</td>
+                                <td className="text-right">
+                                  {isEditingAmt ? (
+                                    <div style={{ display: "inline-flex", gap: "0.35rem", alignItems: "center" }}>
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        min="0"
+                                        className="input"
+                                        style={{ width: 95, padding: "0.2rem 0.4rem", fontSize: "0.8rem" }}
+                                        value={editingPremAmt}
+                                        onChange={(e) => setEditingPremAmt(e.target.value)}
+                                      />
+                                      <button
+                                        type="button"
+                                        className="btn btn-primary btn-sm"
+                                        disabled={premSaving}
+                                        onClick={async () => {
+                                          setPremSaving(true);
+                                          try {
+                                            await api.adjustPremiumSchedule(inv.id, {
+                                              date_override: {
+                                                date: item.date,
+                                                amount: Number(editingPremAmt),
+                                                status: item.status === "missed" ? "missed" : "assumed_paid",
+                                              },
+                                            });
+                                            setEditingPremDate(null);
+                                            loadDetail();
+                                          } catch (err) {
+                                            showToast(err.message, "error");
+                                          } finally {
+                                            setPremSaving(false);
+                                          }
+                                        }}
+                                      >
+                                        Save
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <Amount value={item.amount} />
+                                  )}
+                                </td>
+                                <td>
+                                  <span className={`badge ${badgeCls}`}>{statusLabel}</span>
+                                </td>
+                                <td className="text-right">
+                                  <div style={{ display: "inline-flex", gap: "0.35rem" }}>
+                                    {item.status !== "paid" && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-ghost btn-sm"
+                                        disabled={premSaving}
+                                        onClick={async () => {
+                                          setPremSaving(true);
+                                          try {
+                                            await api.adjustPremiumSchedule(inv.id, {
+                                              date_override: {
+                                                date: item.date,
+                                                status: item.status === "missed" ? "assumed_paid" : "missed",
+                                              },
+                                            });
+                                            loadDetail();
+                                          } catch (err) {
+                                            showToast(err.message, "error");
+                                          } finally {
+                                            setPremSaving(false);
+                                          }
+                                        }}
+                                      >
+                                        {item.status === "missed" ? "Mark paid" : "Mark missed"}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-sm"
+                                      onClick={() => {
+                                        if (isEditingAmt) {
+                                          setEditingPremDate(null);
+                                        } else {
+                                          setEditingPremDate(item.date);
+                                          setEditingPremAmt(String(item.amount));
+                                        }
+                                      }}
+                                    >
+                                      {isEditingAmt ? "Cancel" : "Edit"}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="text-muted" style={{ fontSize: "0.84rem" }}>
+                      No past premium dates generated yet.
+                    </div>
+                  )}
+                </div>
               </div>
             )}
             {inv.tds_note && (

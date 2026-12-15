@@ -381,6 +381,39 @@ export default function Settings({ user, onUserUpdated }) {
               }}
             />
           </label>
+
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.75rem",
+              cursor: "pointer",
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: "0.92rem" }}>
+                Include insurance premiums in Total Invested
+              </div>
+              <div className="text-muted" style={{ fontSize: "0.8rem" }}>
+                Off by default. Insurance policies stay separate from investment returns unless you enter a policy value.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(privacySettings.include_insurance_in_invested)}
+              onChange={async (e) => {
+                try {
+                  await updatePrivacySettings({
+                    include_insurance_in_invested: e.target.checked,
+                  });
+                  showToast("Portfolio setting saved.");
+                } catch (err) {
+                  showToast(formatApiError(err), "error");
+                }
+              }}
+            />
+          </label>
         </div>
       </div>
 
@@ -596,6 +629,39 @@ export default function Settings({ user, onUserUpdated }) {
                     also_hide_percentages: e.target.checked,
                   });
                   showToast("Privacy setting saved.");
+                } catch (err) {
+                  showToast(formatApiError(err), "error");
+                }
+              }}
+            />
+          </label>
+
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.75rem",
+              cursor: "pointer",
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: "0.92rem" }}>
+                Include insurance premiums in Total Invested
+              </div>
+              <div className="text-muted" style={{ fontSize: "0.8rem" }}>
+                Off by default. Insurance policies stay separate from investment returns unless you enter a policy value.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(privacySettings.include_insurance_in_invested)}
+              onChange={async (e) => {
+                try {
+                  await updatePrivacySettings({
+                    include_insurance_in_invested: e.target.checked,
+                  });
+                  showToast("Portfolio setting saved.");
                 } catch (err) {
                   showToast(formatApiError(err), "error");
                 }

@@ -437,6 +437,11 @@ export const api = {
     request(`/portfolio/premium-calendar?scope=${encodeURIComponent(scope)}`),
   markPremiumPaid: (id) =>
     request(`/investments/${id}/mark-premium-paid`, { method: "POST" }),
+  adjustPremiumSchedule: (id, payload) =>
+    request(`/investments/${id}/premium-adjustment`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   ackNotice: (id) =>
     request(`/portfolio/notices/${id}/ack`, { method: "POST" }),

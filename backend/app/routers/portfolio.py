@@ -16,13 +16,15 @@ router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
 def get_portfolio_summary(
     asset_type: Optional[AssetType] = None,
     search: Optional[str] = None,
+    user=Depends(get_current_user),
     profile=Depends(get_active_profile),
     store=Depends(get_store),
 ):
     investments = store.list_investments(
         asset_type=asset_type, search=search, profile_id=profile.id
     )
-    summary = calculate_portfolio_summary(investments)
+    include_ins = bool(getattr(user, "include_insurance_in_invested", False))
+    summary = calculate_portfolio_summary(investments, include_insurance_in_invested=include_ins)
     notices = store.list_active_notices()
     summary["migration_notices"] = [
         {

@@ -8,6 +8,7 @@ const DEFAULT_SETTINGS = {
   hide_amounts_auto_seconds: 60,
   pin_to_reveal_amounts: false,
   also_hide_percentages: false,
+  include_insurance_in_invested: false,
 };
 
 const PrivacyContext = createContext({
@@ -58,6 +59,7 @@ export function PrivacyProvider({ authenticated, activeProfileId, children }) {
                 : Number(res.hide_amounts_auto_seconds),
             pin_to_reveal_amounts: Boolean(res.pin_to_reveal_amounts),
             also_hide_percentages: Boolean(res.also_hide_percentages),
+            include_insurance_in_invested: Boolean(res.include_insurance_in_invested),
           });
         }
       })
@@ -149,6 +151,7 @@ export function PrivacyProvider({ authenticated, activeProfileId, children }) {
           : Number(saved.hide_amounts_auto_seconds),
       pin_to_reveal_amounts: Boolean(saved.pin_to_reveal_amounts),
       also_hide_percentages: Boolean(saved.also_hide_percentages),
+      include_insurance_in_invested: Boolean(saved.include_insurance_in_invested),
     });
     return saved;
   }, [settings]);

@@ -550,6 +550,51 @@ export default function Dashboard() {
         </span>
       </Link>
 
+      {/* Insurance Premiums Summary Strip */}
+      {((summary.insurance_premiums_paid ?? 0) > 0 || (summary.insurance_yearly_premium ?? 0) > 0) && (
+        <Link
+          to="/investments?type=lic"
+          className="card"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "1rem",
+            padding: "0.9rem 1.25rem",
+            marginBottom: "1.5rem",
+            textDecoration: "none",
+            color: "inherit",
+            borderLeft: "4px solid var(--asset-lic, #F43F5E)",
+          }}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+              <span
+                className="badge"
+                style={{ background: "rgba(244, 63, 94, 0.14)", color: "#F43F5E" }}
+              >
+                Insurance
+              </span>
+              <span style={{ fontWeight: 700, fontSize: "0.98rem" }}>
+                Insurance premiums paid:{" "}
+                <Amount value={summary.insurance_premiums_paid ?? 0} />
+                {" · "}
+                Yearly premium:{" "}
+                <Amount value={summary.insurance_yearly_premium ?? 0} />
+              </span>
+            </div>
+            <span className="text-muted" style={{ fontSize: "0.78rem" }}>
+              {summary.include_insurance_in_invested
+                ? "Included in Total Invested (change in Settings)."
+                : "Kept separate from investment returns (change in Settings)."}
+            </span>
+          </div>
+          <span className="text-muted" style={{ fontSize: "0.85rem", flexShrink: 0 }}>
+            View policies →
+          </span>
+        </Link>
+      )}
+
       {/* Charts */}
       <div className="grid-2 gsap-reveal">
         <div className="card">
