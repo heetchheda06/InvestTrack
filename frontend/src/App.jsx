@@ -8,6 +8,7 @@ import { ToastProvider } from "./components/ToastContext";
 import WealthLoader from "./components/WealthLoader";
 import ProfilePicker from "./components/ProfilePicker";
 import { ProfileProvider, useProfiles } from "./context/ProfileContext";
+import { PrivacyProvider } from "./context/PrivacyContext";
 import { SceneProvider, useScene } from "./context/SceneContext";
 import { signOutFirebase } from "./lib/firebase";
 import Dashboard from "./pages/Dashboard";
@@ -263,19 +264,22 @@ function AppShell() {
 
 function AuthenticatedContent({ user, onLock, onLogout, onUserUpdated }) {
   const { needsPicker, activeProfile } = useProfiles();
-  if (needsPicker) {
-    return <ProfilePicker />;
-  }
   return (
-    <BrowserRouter>
-      <Layout user={user} onLock={onLock} onLogout={onLogout}>
-        <AnimatedRoutes
-          key={activeProfile?.id || "default"}
-          user={user}
-          onUserUpdated={onUserUpdated}
-        />
-      </Layout>
-    </BrowserRouter>
+    <PrivacyProvider authenticated={true} activeProfileId={activeProfile?.id}>
+      {needsPicker ? (
+        <ProfilePicker />
+      ) : (
+        <BrowserRouter>
+          <Layout user={user} onLock={onLock} onLogout={onLogout}>
+            <AnimatedRoutes
+              key={activeProfile?.id || "default"}
+              user={user}
+              onUserUpdated={onUserUpdated}
+            />
+          </Layout>
+        </BrowserRouter>
+      )}
+    </PrivacyProvider>
   );
 }
 

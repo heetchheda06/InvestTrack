@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Lock, Shield, Users } from "lucide-react";
 import { api } from "../api/client";
+import { Amount } from "./Amount";
 import { parseProfileAvatar, useProfiles } from "../context/ProfileContext";
-import { formatINR } from "../utils/format";
 import { formatApiError } from "../utils/apiError";
 
 export default function ProfilePicker() {
@@ -157,7 +157,7 @@ export default function ProfilePicker() {
                   </span>
                 ) : (
                   <div className="tabular-nums text-muted" style={{ fontSize: "0.88rem", fontWeight: 600 }}>
-                    {formatINR(prof.current_value ?? 0)}
+                    <Amount value={prof.current_value ?? 0} />
                   </div>
                 )}
               </button>

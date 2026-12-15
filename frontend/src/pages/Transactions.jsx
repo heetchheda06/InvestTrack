@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeftRight, Download, Edit2, Plus, Search, Trash2, Upload } from "lucide-react";
 import { api } from "../api/client";
+import { Amount } from "../components/Amount";
 import { AssetAvatar } from "../components/AssetBadge";
 import ConfirmModal from "../components/ConfirmModal";
 import { TableSkeleton } from "../components/Skeleton";
@@ -12,7 +13,6 @@ import {
   TRANSACTION_TYPES,
   TRANSACTION_TYPE_MAP,
   formatDate,
-  formatINR,
 } from "../utils/format";
 
 export default function Transactions() {
@@ -273,12 +273,12 @@ export default function Transactions() {
                         {tx.quantity !== null ? tx.quantity : "—"}
                       </td>
                       <td className="text-right" data-label="Price">
-                        {tx.price !== null ? formatINR(tx.price) : "—"}
+                        <Amount value={tx.price} />
                       </td>
                       <td className="text-right" data-label="Amount" style={{ fontWeight: 700 }}>
-                        {formatINR(tx.amount)}
+                        <Amount value={tx.amount} />
                       </td>
-                      <td className="text-right">{formatINR(tx.fees)}</td>
+                      <td className="text-right"><Amount value={tx.fees} /></td>
                       <td className="text-muted">{tx.notes || "—"}</td>
                       <td className="text-right">
                         <button

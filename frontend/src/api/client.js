@@ -306,6 +306,19 @@ export const api = {
       method: "POST",
     }),
   getSecurityActivity: () => request("/auth/security-activity"),
+  getPrivacySettings: () => request("/auth/privacy-settings"),
+  updatePrivacySettings: (payload) =>
+    request("/auth/privacy-settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  verifyPinToReveal: (pin) =>
+    request("/auth/verify-pin-reveal", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin }),
+    }),
   sendTestEmail: () => request("/auth/test-email", { method: "POST" }),
   scheduleAccountDeletion: (payload) =>
     request("/auth/account/delete", {
@@ -513,6 +526,13 @@ export const api = {
     });
   },
   getSmartImportJob: (jobId) => request(`/smart-import/jobs/${jobId}`),
+  getSmartImportDocTypes: () => request("/smart-import/document-types"),
+  reclassifySmartImportFile: (jobId, fileName, documentType) =>
+    request(`/smart-import/jobs/${jobId}/reclassify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_name: fileName, document_type: documentType }),
+    }),
   unlockSmartImportJob: (jobId, password) =>
     request(`/smart-import/jobs/${jobId}/unlock`, {
       method: "POST",
@@ -547,6 +567,55 @@ export const api = {
     URL.revokeObjectURL(url);
   },
 
+  downloadAllInvestments: async (payload) => {
+    const csrf = getCsrfToken();
+    const res = await fetch(`${BASE_URL}/data/export-all`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+        ...(activeProfileId ? { "X-Profile-Id": activeProfileId } : {}),
+      },
+      credentials: "include",
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let msg = "We couldn't prepare your file. Please try again.";
+      try {
+        const d = await res.json();
+        if (d.detail) msg = typeof d.detail === "string" ? d.detail : msg;
+      } catch {
+        // ignore
+      }
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+    const cd = res.headers.get("Content-Disposition") || "";
+    const match = cd.match(/filename="([^"]+)"/);
+    const ext =
+      payload.format === "pdf"
+        ? "pdf"
+        : payload.format === "csv"
+        ? "zip"
+        : payload.file_password
+        ? "xlsx.zip"
+        : "xlsx";
+    const filename =
+      match?.[1] || `InvestTrack_Export_${new Date().toISOString().slice(0, 10)}.${ext}`;
+    const skippedLocked = res.headers.get("X-Skipped-Locked") || "";
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { filename, skippedLocked };
+  },
+
   downloadTransactionsCsv: async (profileIdOverride = null) => {
     const pid = profileIdOverride || activeProfileId;
     const res = await fetch(`${BASE_URL}/data/transactions/csv`, {
@@ -561,6 +630,55 @@ export const api = {
     a.download = `investtrack_transactions_${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  },
+
+  downloadAllInvestments: async (payload) => {
+    const csrf = getCsrfToken();
+    const res = await fetch(`${BASE_URL}/data/export-all`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+        ...(activeProfileId ? { "X-Profile-Id": activeProfileId } : {}),
+      },
+      credentials: "include",
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let msg = "We couldn't prepare your file. Please try again.";
+      try {
+        const d = await res.json();
+        if (d.detail) msg = typeof d.detail === "string" ? d.detail : msg;
+      } catch {
+        // ignore
+      }
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+    const cd = res.headers.get("Content-Disposition") || "";
+    const match = cd.match(/filename="([^"]+)"/);
+    const ext =
+      payload.format === "pdf"
+        ? "pdf"
+        : payload.format === "csv"
+        ? "zip"
+        : payload.file_password
+        ? "xlsx.zip"
+        : "xlsx";
+    const filename =
+      match?.[1] || `InvestTrack_Export_${new Date().toISOString().slice(0, 10)}.${ext}`;
+    const skippedLocked = res.headers.get("X-Skipped-Locked") || "";
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { filename, skippedLocked };
   },
 
   downloadEncryptedBackup: async (password, scope = "profile") => {
@@ -592,6 +710,55 @@ export const api = {
     a.download = `investtrack_backup_${scope}_${new Date().toISOString().slice(0, 10)}.enc`;
     a.click();
     URL.revokeObjectURL(url);
+  },
+
+  downloadAllInvestments: async (payload) => {
+    const csrf = getCsrfToken();
+    const res = await fetch(`${BASE_URL}/data/export-all`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+        ...(activeProfileId ? { "X-Profile-Id": activeProfileId } : {}),
+      },
+      credentials: "include",
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let msg = "We couldn't prepare your file. Please try again.";
+      try {
+        const d = await res.json();
+        if (d.detail) msg = typeof d.detail === "string" ? d.detail : msg;
+      } catch {
+        // ignore
+      }
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+    const cd = res.headers.get("Content-Disposition") || "";
+    const match = cd.match(/filename="([^"]+)"/);
+    const ext =
+      payload.format === "pdf"
+        ? "pdf"
+        : payload.format === "csv"
+        ? "zip"
+        : payload.file_password
+        ? "xlsx.zip"
+        : "xlsx";
+    const filename =
+      match?.[1] || `InvestTrack_Export_${new Date().toISOString().slice(0, 10)}.${ext}`;
+    const skippedLocked = res.headers.get("X-Skipped-Locked") || "";
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { filename, skippedLocked };
   },
 
   restoreBackup: (file, backupPassword, accountPassword, targetProfileId = null) => {

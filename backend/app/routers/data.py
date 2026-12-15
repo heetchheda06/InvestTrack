@@ -2,12 +2,19 @@ import csv
 import io
 import json
 from datetime import date, datetime, timezone
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
+from ..export_engine import (
+    build_csv_zip_bytes,
+    build_excel_bytes,
+    build_export_filename,
+    build_pdf_summary_bytes,
+    collect_export_dataset,
+)
 from ..models import ASSET_TYPES, TRANSACTION_TYPES
 from ..schemas import InvestmentCreate, TransactionCreate
 from ..security import (
@@ -595,3 +602,141 @@ def get_privacy_info():
             "Uploaded files are stored under random names in a private temporary folder and deleted immediately after import (or within 1 hour).",
         ],
     }
+
+
+class ExportAllInvestmentsRequest(BaseModel):
+    format: Literal["xlsx", "csv", "pdf"] = "xlsx"
+    scope: Literal["profile", "family"] = "profile"
+    category: str = "all"
+    include_investments: bool = True
+    include_transactions: bool = True
+    include_alerts: bool = True
+    include_summary: bool = True
+    include_closed: bool = True
+    mask_numbers: bool = True
+    account_password: str = Field(..., min_length=1, max_length=200)
+    profile_pin: Optional[str] = None
+    file_password: Optional[str] = Field(default=None, max_length=200)
+
+
+@router.post("/export-all")
+def export_all_investments(
+    req: ExportAllInvestmentsRequest,
+    request: Request,
+    profile=Depends(get_active_profile),
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    if req.category != "all" and req.category not in ASSET_TYPES:
+        raise HTTPException(status_code=400, detail="Unsupported investment category.")
+
+    if not user.password_hash or not verify_secret(req.account_password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect password.",
+        )
+
+    unlocked = get_unlocked_profile_ids(request, user.id)
+    if req.scope == "profile" and getattr(profile, "pin_hash", None) and profile.id not in unlocked:
+        if not req.profile_pin or not verify_secret(req.profile_pin, profile.pin_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Family member PIN is required.",
+            )
+
+    allowed = store.check_and_record_rate_limit(
+        f"export_all:{user.id}", max_calls=10, window_seconds=3600
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many downloads. Please try again in an hour.",
+        )
+
+    skipped_locked: list[str] = []
+    profiles_to_export = []
+    if req.scope == "family":
+        for p in store.list_profiles(user.id):
+            if getattr(p, "pin_hash", None) and p.id not in unlocked:
+                skipped_locked.append(p.name)
+                continue
+            profiles_to_export.append(p)
+        member_label = "Everyone_in_Family"
+        member_display = "Everyone in my family"
+    else:
+        profiles_to_export = [profile]
+        member_label = profile.name
+        member_display = profile.name
+
+    profiles_with_data = []
+    for p in profiles_to_export:
+        invs = store.export_all_for_backup(profile_id=p.id)
+        alert_states = store.list_alert_states(profile_id=p.id) if hasattr(store, "list_alert_states") else []
+        profiles_with_data.append((p, invs, alert_states))
+
+    dataset = collect_export_dataset(
+        profiles_with_data,
+        category=req.category,
+        include_closed=req.include_closed,
+        mask_numbers=req.mask_numbers,
+    )
+
+    file_pw = req.file_password.strip() if req.file_password and req.file_password.strip() else None
+    if req.format == "xlsx":
+        raw_xlsx_name = build_export_filename(member_label, "xlsx", dataset["generated_at_ist"])
+        out_bytes = build_excel_bytes(
+            dataset,
+            member_label=member_display,
+            include_investments=req.include_investments,
+            include_transactions=req.include_transactions,
+            include_alerts=req.include_alerts,
+            include_summary=req.include_summary,
+            skipped_locked=skipped_locked,
+            file_password=file_pw,
+            filename_for_zip=raw_xlsx_name,
+        )
+        if file_pw:
+            filename = build_export_filename(member_label, "xlsx.zip", dataset["generated_at_ist"])
+            media_type = "application/zip"
+        else:
+            filename = raw_xlsx_name
+            media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    elif req.format == "csv":
+        out_bytes = build_csv_zip_bytes(
+            dataset,
+            member_label=member_display,
+            include_investments=req.include_investments,
+            include_transactions=req.include_transactions,
+            include_alerts=req.include_alerts,
+            include_summary=req.include_summary,
+            file_password=file_pw,
+        )
+        filename = build_export_filename(member_label, "zip", dataset["generated_at_ist"])
+        media_type = "application/zip"
+    else:
+        out_bytes = build_pdf_summary_bytes(dataset, member_label=member_display)
+        filename = build_export_filename(member_label, "pdf", dataset["generated_at_ist"])
+        media_type = "application/pdf"
+
+    dev = parse_device_info(request.headers.get("user-agent"))
+    store.add_audit_log(
+        user.id,
+        "data_exported",
+        details=f"Downloaded {req.format.upper()} ({req.scope})",
+        device_info=dev,
+        result="success",
+    )
+    send_security_alert_email(
+        user.email,
+        "Your investment data was downloaded",
+        f"Your InvestTrack investment data ({req.format.upper()}) was downloaded.",
+        device_info=dev,
+    )
+
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+    }
+    if skipped_locked:
+        headers["X-Skipped-Locked"] = ", ".join(skipped_locked)
+
+    return Response(content=out_bytes, media_type=media_type, headers=headers)

@@ -222,6 +222,9 @@ class User(Base):
     totp_pending_secret_enc: Mapped[Optional[str]] = mapped_column(EncryptedText, nullable=True)
     totp_backup_codes_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     pending_deletion_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    hide_amounts_auto_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    pin_to_reveal_amounts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    also_hide_percentages: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )

@@ -15,6 +15,55 @@ logger = logging.getLogger("investtrack.smart_import")
 
 CategoryType = Literal["stock_etf", "mutual_fund", "fd", "lic", "other"]
 
+DOCUMENT_TYPES = (
+    "stock_holdings_statement",
+    "broker_contract_note",
+    "mutual_fund_statement",
+    "sip_statement_or_mandate",
+    "fd_certificate_or_receipt",
+    "bank_fd_list_screenshot",
+    "lic_premium_chart",
+    "lic_policy_document",
+    "lic_premium_receipt",
+    "insurance_policy_other",
+    "ppf_nps_epf_statement",
+    "bond_or_gold_statement",
+    "bank_account_statement",
+    "investment_tracking_spreadsheet",
+    "unknown_financial_document",
+    "not_financial",
+)
+
+DOCUMENT_TYPE_LABELS: dict[str, str] = {
+    "stock_holdings_statement": "Stock holdings statement",
+    "broker_contract_note": "Broker contract note",
+    "mutual_fund_statement": "Mutual fund statement",
+    "sip_statement_or_mandate": "SIP statement or mandate",
+    "fd_certificate_or_receipt": "FD certificate or receipt",
+    "bank_fd_list_screenshot": "Bank FD list",
+    "lic_premium_chart": "LIC premium chart",
+    "lic_policy_document": "LIC policy document",
+    "lic_premium_receipt": "LIC premium receipt",
+    "insurance_policy_other": "Insurance policy",
+    "ppf_nps_epf_statement": "PPF / NPS / EPF statement",
+    "bond_or_gold_statement": "Bond or gold statement",
+    "bank_account_statement": "Bank account statement",
+    "investment_tracking_spreadsheet": "Investment tracking spreadsheet",
+    "unknown_financial_document": "Other financial document",
+    "not_financial": "Not an investment document",
+}
+
+
+class ClassificationResult(BaseModel):
+    document_type: str = "unknown_financial_document"
+    confidence: float = Field(default=0.7, ge=0.0, le=1.0)
+    language: str = "en"
+    reasoning_short: str = ""
+    pages_or_sheets: list[dict[str, Any]] = Field(default_factory=list)
+
+
+_CLASSIFICATION_CACHE: dict[str, ClassificationResult] = {}
+
 
 class ExtractedTransaction(BaseModel):
     type: Literal[
@@ -86,7 +135,7 @@ class ExtractionResponse(BaseModel):
 
 
 def parse_indian_number(val: Any) -> Optional[float]:
-    """Parse INR numbers like '₹1,25,000.50', 'Rs. 50,000', '(1200)' -> float."""
+    """Parse INR numbers like '₹1,25,000.50', 'Rs. 50,000', '1.5 lakh', '2 crore', '(1200)' -> float."""
     if val is None or isinstance(val, bool):
         return None
     if isinstance(val, (int, float)):
@@ -94,7 +143,13 @@ def parse_indian_number(val: Any) -> Optional[float]:
     s = str(val).strip()
     if not s or s in ("-", "—", "NA", "N/A"):
         return None
-    s = re.sub(r"(?i)(rs\.?|inr|₹|\s)", "", s)
+    mult = 1.0
+    lower = s.lower()
+    if re.search(r"\b(crore|crores|cr)\b", lower):
+        mult = 10_000_000.0
+    elif re.search(r"\b(lakh|lakhs|lac|lacs)\b", lower):
+        mult = 100_000.0
+    s = re.sub(r"(?i)(rs\.?|inr|₹|crores?|cr|lakhs?|lacs?|\s)", "", s)
     s = s.replace(",", "")
     if s.startswith("(") and s.endswith(")"):
         s = "-" + s[1:-1]
@@ -102,7 +157,7 @@ def parse_indian_number(val: Any) -> Optional[float]:
     if not s or s in ("-", "."):
         return None
     try:
-        return float(s)
+        return float(s) * mult
     except ValueError:
         return None
 
@@ -524,7 +579,251 @@ def _strip_code_fences(raw: str) -> str:
     return s.strip()
 
 
-def call_claude_for_chunk(chunk: ParsedChunk, api_key: str) -> str:
+_DOC_EXTRACTOR_HINTS: dict[str, str] = {
+    "stock_holdings_statement": "Focus on stock_etf items: symbol/ISIN, quantity, avg_buy_price, current_price, current_value.",
+    "broker_contract_note": "Focus on stock_etf buy/sell transactions with trade date, quantity, price, and brokerage fees.",
+    "mutual_fund_statement": "Focus on mutual_fund items: fund name, folio_number as string, invested_amount, current_value.",
+    "sip_statement_or_mandate": "Focus on mutual_fund items with sip_status='active', sip_amount, sip_day, sip_start_date.",
+    "fd_certificate_or_receipt": "Focus on fd items: bank/institution, fd_number as string, principal_amount, interest_rate, start_date, maturity_date, maturity_amount.",
+    "bank_fd_list_screenshot": "Extract each FD row with fd_number as string, principal_amount, interest_rate, maturity_date, maturity_amount.",
+    "lic_premium_chart": "Extract LIC policies from month-wise grid with policy_number as string, premium_amount, premium_frequency, and premium transactions.",
+    "lic_policy_document": "Extract lic item with policy_number as string, sum_assured, premium_amount, premium_frequency, maturity_date.",
+    "lic_premium_receipt": "Extract lic item and premium transaction with policy_number as string, premium_amount, date.",
+    "insurance_policy_other": "Extract lic/insurance item with policy_number as string, premium_amount, sum_assured, maturity_date.",
+    "ppf_nps_epf_statement": "Extract as category='other' (PPF/NPS/EPF) with invested_amount, current_value, and deposit transactions.",
+    "bond_or_gold_statement": "Extract as category='other' (bonds/SGB/gold) with invested_amount, current_value, maturity_date, interest_rate.",
+    "bank_account_statement": "Extract ONLY investment-related transactions (SIP, mutual fund, FD, LIC, broker transfers). Ignore groceries/UPI/shopping.",
+    "investment_tracking_spreadsheet": "Extract mixed investments across stock_etf, mutual_fund, fd, lic, and other.",
+    "unknown_financial_document": "Extract any investment-like items (names, amounts, dates, quantities, rates) and propose the best category.",
+}
+
+
+def _heuristic_classify_document(doc: ParsedDocument) -> ClassificationResult:
+    combined = " ".join((ch.text or "")[:1500] for ch in doc.chunks[:3]).lower()
+    has_month_grid = any(ch.layout == "month_grid" for ch in doc.chunks)
+
+    # Non-financial receipt / unrelated filter
+    non_fin_hits = sum(
+        1 for kw in ("grocery", "supermarket", "restaurant", "gstin", "milk", "bread", "vegetables", "menu", "boarding pass", "hotel")
+        if kw in combined
+    )
+    fin_hits = sum(
+        1 for kw in ("equity", "isin", "nse", "bse", "folio", "nav", "sip", "mutual fund", "fixed deposit", "maturity", "principal", "lic", "policy", "sum assured", "premium", "ppf", "nps", "epf", "demat", "zerodha", "groww")
+        if kw in combined
+    )
+    if non_fin_hits >= 2 and fin_hits == 0:
+        return ClassificationResult(
+            document_type="not_financial",
+            confidence=0.92,
+            language="en",
+            reasoning_short="Looks like a retail or non-investment receipt.",
+        )
+
+    if has_month_grid and ("lic" in combined or "policy" in combined or "premium" in combined):
+        return ClassificationResult(
+            document_type="lic_premium_chart",
+            confidence=0.9,
+            reasoning_short="Month-wise grid with LIC/premium columns.",
+        )
+    if "contract note" in combined or ("brokerage" in combined and ("buy" in combined or "sell" in combined)):
+        return ClassificationResult(
+            document_type="broker_contract_note",
+            confidence=0.88,
+            reasoning_short="Contains contract note / buy-sell trade details.",
+        )
+    if doc.file_type in ("excel", "csv"):
+        bucket_hits = sum([
+            any(k in combined for k in ("stock", "nse", "bse", "tcs", "infy", "hdfcbank", "equity", "shares")),
+            any(k in combined for k in ("mutual fund", "folio", "nav", "sip", "amc")),
+            any(k in combined for k in ("fixed deposit", "fd ", " fd", "tdr", "maturity")),
+            any(k in combined for k in ("lic", "policy", "sum assured", "insurance")),
+        ])
+        if bucket_hits >= 2:
+            return ClassificationResult(
+                document_type="investment_tracking_spreadsheet",
+                confidence=0.88,
+                reasoning_short="Spreadsheet tracking multiple types of investments.",
+            )
+
+    if any(k in combined for k in ("zerodha", "groww", "upstox", "angel", "isin", "nse", "bse", "holdings")):
+        return ClassificationResult(
+            document_type="stock_holdings_statement",
+            confidence=0.87,
+            reasoning_short="Contains stock symbols, ISIN, or broker holdings.",
+        )
+    if any(k in combined for k in ("sip mandate", "systematic investment", "sip instalment", "sip installment")):
+        return ClassificationResult(
+            document_type="sip_statement_or_mandate",
+            confidence=0.86,
+            reasoning_short="Contains SIP instalment or mandate details.",
+        )
+    if any(k in combined for k in ("folio", "nav", "amc", "mutual fund", "cas statement", "consolidated account")):
+        return ClassificationResult(
+            document_type="mutual_fund_statement",
+            confidence=0.88,
+            reasoning_short="Contains mutual fund / folio / NAV details.",
+        )
+    if any(k in combined for k in ("fixed deposit", "term deposit", "tdr", "fd advice", "fd receipt", "fd certificate")):
+        if doc.file_type == "image":
+            return ClassificationResult(
+                document_type="bank_fd_list_screenshot",
+                confidence=0.82,
+                reasoning_short="Screenshot showing bank fixed deposit details.",
+            )
+        return ClassificationResult(
+            document_type="fd_certificate_or_receipt",
+            confidence=0.88,
+            reasoning_short="Contains fixed deposit principal, rate, and maturity.",
+        )
+    if "lic" in combined or ("policy" in combined and "sum assured" in combined):
+        if "receipt" in combined:
+            return ClassificationResult(
+                document_type="lic_premium_receipt",
+                confidence=0.87,
+                reasoning_short="LIC premium payment receipt.",
+            )
+        return ClassificationResult(
+            document_type="lic_policy_document",
+            confidence=0.86,
+            reasoning_short="LIC / life insurance policy details.",
+        )
+    if any(k in combined for k in ("ppf", "nps", "epf", "provident fund", "pran")):
+        return ClassificationResult(
+            document_type="ppf_nps_epf_statement",
+            confidence=0.86,
+            reasoning_short="Contains PPF, NPS, or EPF statement details.",
+        )
+    if any(k in combined for k in ("sovereign gold", "sgb", "bond", "debenture", "ncd")):
+        return ClassificationResult(
+            document_type="bond_or_gold_statement",
+            confidence=0.84,
+            reasoning_short="Contains bond or sovereign gold details.",
+        )
+    if doc.file_type in ("excel", "csv") and fin_hits >= 1:
+        return ClassificationResult(
+            document_type="investment_tracking_spreadsheet",
+            confidence=0.82,
+            reasoning_short="Spreadsheet with investment columns.",
+        )
+    if doc.file_type == "image" and fin_hits == 0:
+        return ClassificationResult(
+            document_type="unknown_financial_document",
+            confidence=0.55,
+            reasoning_short="Image without clear text hints; needs visual check.",
+        )
+    if fin_hits >= 1:
+        return ClassificationResult(
+            document_type="unknown_financial_document",
+            confidence=0.58,
+            reasoning_short="Financial terms found, but specific document type is unclear.",
+        )
+    return ClassificationResult(
+        document_type="not_financial",
+        confidence=0.75,
+        reasoning_short="No investment or financial terms found.",
+    )
+
+
+def classify_document(
+    doc: ParsedDocument,
+    user_layout_hints: Optional[dict[str, str]] = None,
+    forced_type: Optional[str] = None,
+    classifier_caller=None,
+) -> ClassificationResult:
+    """Step 1: Classify document type using forced override, user layout memory, cache, or lightweight AI."""
+    if forced_type and forced_type in DOCUMENT_TYPES:
+        return ClassificationResult(
+            document_type=forced_type,
+            confidence=1.0,
+            reasoning_short="Selected by user.",
+        )
+    if user_layout_hints and doc.layout_signature and doc.layout_signature in user_layout_hints:
+        remembered = user_layout_hints[doc.layout_signature]
+        if remembered in DOCUMENT_TYPES:
+            return ClassificationResult(
+                document_type=remembered,
+                confidence=0.95,
+                reasoning_short="Matched your previous layout choice.",
+            )
+    if doc.file_hash and doc.file_hash in _CLASSIFICATION_CACHE:
+        return _CLASSIFICATION_CACHE[doc.file_hash]
+
+    result: Optional[ClassificationResult] = None
+    if classifier_caller is not None:
+        try:
+            raw = classifier_caller(doc)
+            data = json.loads(_strip_code_fences(raw))
+            cand = ClassificationResult.model_validate(data)
+            if cand.document_type in DOCUMENT_TYPES:
+                result = cand
+        except Exception:
+            result = None
+
+    if result is None:
+        result = _heuristic_classify_document(doc)
+
+    if doc.file_hash:
+        _CLASSIFICATION_CACHE[doc.file_hash] = result
+    return result
+
+
+def self_check_item(item: ExtractedInvestmentItem) -> ExtractedInvestmentItem:
+    """Validate extracted figures with finance sanity checks and flag problems without inventing values."""
+    warnings = list(item.warnings)
+
+    # 1. Quantity x price vs stated value
+    if item.quantity is not None and item.avg_buy_price is not None and item.invested_amount is not None:
+        expected = item.quantity * item.avg_buy_price
+        if expected > 0 and abs(expected - item.invested_amount) / expected > 0.05:
+            warnings.append("Please double-check: quantity × price does not match invested amount.")
+
+    # 2. Maturity date must be after start date
+    if item.start_date and item.maturity_date:
+        try:
+            sd = date.fromisoformat(item.start_date)
+            md = date.fromisoformat(item.maturity_date)
+            if md <= sd:
+                warnings.append("Please double-check: maturity date should be after start date.")
+        except ValueError:
+            pass
+
+    # 3. FD maturity formula sanity check
+    if (
+        item.category == "fd"
+        and item.principal_amount
+        and item.interest_rate
+        and item.start_date
+        and item.maturity_date
+        and item.maturity_amount
+    ):
+        try:
+            from ..calculations import calculate_fd_maturity
+
+            sd = date.fromisoformat(item.start_date)
+            md = date.fromisoformat(item.maturity_date)
+            if md > sd:
+                calc = calculate_fd_maturity(
+                    principal=item.principal_amount,
+                    annual_rate=item.interest_rate,
+                    start_date=sd,
+                    maturity_date=md,
+                    compounding=item.compounding_frequency or "quarterly",
+                )
+                est = calc.get("maturity_amount")
+                if est and est > 0 and abs(est - item.maturity_amount) / est > 0.03:
+                    warnings.append(
+                        f"Please double-check: maturity amount differs from standard interest estimate (₹{est:,.0f})."
+                    )
+        except Exception:
+            pass
+
+    # Deduplicate warnings while preserving order
+    seen: set[str] = set()
+    item.warnings = [w for w in warnings if not (w in seen or seen.add(w))]
+    return item
+
+
+def call_claude_for_chunk(chunk: ParsedChunk, api_key: str, extra_hint: str = "") -> str:
     import anthropic
 
     client = anthropic.Anthropic(api_key=api_key)
@@ -552,18 +851,19 @@ def call_claude_for_chunk(chunk: ParsedChunk, api_key: str) -> str:
         }
     )
 
+    sys_prompt = _LLM_SYSTEM_PROMPT + (f"\n\nDOCUMENT TYPE GUIDANCE:\n{extra_hint}" if extra_hint else "")
     msg = client.messages.create(
         model=model,
         max_tokens=4096,
         temperature=0,
-        system=_LLM_SYSTEM_PROMPT,
+        system=sys_prompt,
         messages=[{"role": "user", "content": content}],
     )
     parts = [blk.text for blk in msg.content if getattr(blk, "type", "") == "text"]
     return "\n".join(parts)
 
 
-def call_gemini_for_chunk(chunk: ParsedChunk, api_key: str) -> str:
+def call_gemini_for_chunk(chunk: ParsedChunk, api_key: str, extra_hint: str = "") -> str:
     import httpx
 
     model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
@@ -588,8 +888,9 @@ def call_gemini_for_chunk(chunk: ParsedChunk, api_key: str) -> str:
         }
     )
 
+    sys_prompt = _LLM_SYSTEM_PROMPT + (f"\n\nDOCUMENT TYPE GUIDANCE:\n{extra_hint}" if extra_hint else "")
     payload = {
-        "systemInstruction": {"parts": [{"text": _LLM_SYSTEM_PROMPT}]},
+        "systemInstruction": {"parts": [{"text": sys_prompt}]},
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {
             "temperature": 0,
@@ -605,6 +906,7 @@ def call_gemini_for_chunk(chunk: ParsedChunk, api_key: str) -> str:
 def extract_from_chunk_with_llm_or_fallback(
     chunk: ParsedChunk,
     llm_caller=None,
+    doc_type_hint: str = "",
 ) -> ExtractionResponse:
     """
     Extract structured investments from a ParsedChunk.
@@ -617,9 +919,9 @@ def extract_from_chunk_with_llm_or_fallback(
     caller = llm_caller
     if caller is None:
         if anthropic_key:
-            caller = lambda c: call_claude_for_chunk(c, anthropic_key)
+            caller = lambda c: call_claude_for_chunk(c, anthropic_key, extra_hint=doc_type_hint)
         elif gemini_key:
-            caller = lambda c: call_gemini_for_chunk(c, gemini_key)
+            caller = lambda c: call_gemini_for_chunk(c, gemini_key, extra_hint=doc_type_hint)
 
     if caller is None:
         return _heuristic_extract_chunk(chunk)
@@ -683,22 +985,117 @@ def find_duplicate(
     return None
 
 
+def _merge_pdf_chunks(chunks: list[ParsedChunk], group_size: int = 3) -> list[ParsedChunk]:
+    """Group multi-page text PDF chunks in batches of 2-3 pages to preserve context & save AI calls."""
+    merged: list[ParsedChunk] = []
+    text_buf: list[ParsedChunk] = []
+
+    def _flush():
+        if not text_buf:
+            return
+        if len(text_buf) == 1:
+            merged.append(text_buf[0])
+        else:
+            locs = f"{text_buf[0].location}–{text_buf[-1].location}"
+            combined_rows = []
+            for c in text_buf:
+                combined_rows.extend(c.structured_rows)
+            merged.append(
+                ParsedChunk(
+                    file_name=text_buf[0].file_name,
+                    location=locs,
+                    text="\n\n".join(c.text for c in text_buf),
+                    structured_rows=combined_rows,
+                    layout=text_buf[0].layout,
+                )
+            )
+        text_buf.clear()
+
+    for ch in chunks:
+        if ch.image_b64:
+            _flush()
+            merged.append(ch)
+        else:
+            text_buf.append(ch)
+            if len(text_buf) >= group_size:
+                _flush()
+    _flush()
+    return merged
+
+
 def extract_documents(
     docs: list[ParsedDocument],
     existing_investments: list[Any],
     llm_caller=None,
+    forced_types: Optional[dict[str, str]] = None,
+    user_layout_hints: Optional[dict[str, str]] = None,
+    classifier_caller=None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run extraction, duplicate detection, and summary generation across parsed documents."""
+    """2-step pipeline: classify each document, then run type-specific extraction & self-check."""
     prepared_items: list[dict[str, Any]] = []
     doc_types: set[str] = set()
+    file_reports: list[dict[str, Any]] = []
     ready_count = 0
     needs_review_count = 0
+    skipped_count = 0
+    seen_item_keys: set[tuple[str, str, str]] = set()
 
     for doc in docs:
-        for chunk in doc.chunks:
-            res = extract_from_chunk_with_llm_or_fallback(chunk, llm_caller=llm_caller)
-            doc_types.add(res.document_type)
+        forced = (forced_types or {}).get(doc.file_name)
+        cls_res = classify_document(
+            doc,
+            user_layout_hints=user_layout_hints,
+            forced_type=forced,
+            classifier_caller=classifier_caller,
+        )
+        doc_types.add(cls_res.document_type)
+        needs_help = cls_res.confidence < 0.6 and cls_res.document_type != "not_financial"
+
+        report = {
+            "file_name": doc.file_name,
+            "document_type": cls_res.document_type,
+            "document_type_label": DOCUMENT_TYPE_LABELS.get(
+                cls_res.document_type, "Other financial document"
+            ),
+            "confidence": round(cls_res.confidence, 2),
+            "reasoning_short": cls_res.reasoning_short,
+            "needs_help": needs_help,
+            "layout_signature": doc.layout_signature,
+            "file_hash": doc.file_hash,
+            "message": (
+                "This doesn't look like an investment document."
+                if cls_res.document_type == "not_financial"
+                else None
+            ),
+        }
+        file_reports.append(report)
+
+        if cls_res.document_type == "not_financial":
+            skipped_count += 1
+            continue
+
+        hint = _DOC_EXTRACTOR_HINTS.get(cls_res.document_type, "")
+        chunks = _merge_pdf_chunks(doc.chunks, group_size=3) if doc.file_type == "pdf" else doc.chunks
+
+        for chunk in chunks:
+            res = extract_from_chunk_with_llm_or_fallback(
+                chunk, llm_caller=llm_caller, doc_type_hint=hint
+            )
             for item in res.items:
+                if cls_res.document_type == "unknown_financial_document":
+                    item.warnings.append("Best guess, please check")
+                    item.confidence = min(item.confidence, 0.65)
+                item = self_check_item(item)
+
+                dedup_key = (
+                    doc.file_name,
+                    item.category,
+                    (item.policy_number or item.fd_number or item.folio_number or item.name).strip().lower(),
+                )
+                if dedup_key in seen_item_keys:
+                    continue
+                seen_item_keys.add(dedup_key)
+
                 dup = find_duplicate(item, existing_investments)
                 warnings = list(item.warnings)
                 action = "create"
@@ -708,10 +1105,10 @@ def extract_documents(
                     dup_id = dup.id
                     dup_name = dup.name
                     action = "merge"
-                    warnings.append(f"Possible duplicate of existing '{dup.name}'")
+                    warnings.append(f"You may already have '{dup.name}'. Add to it, replace it, or skip.")
 
                 needs_attention = (
-                    item.confidence < 0.85 or len(warnings) > 0 or dup is not None
+                    item.confidence < 0.85 or len(warnings) > 0 or dup is not None or needs_help
                 )
                 if needs_attention:
                     needs_review_count += 1
@@ -740,10 +1137,12 @@ def extract_documents(
                 )
 
     summary = {
+        "files_read": len(docs),
         "total_found": len(prepared_items),
         "ready": ready_count,
         "needs_review": needs_review_count,
-        "skipped": 0,
+        "skipped": skipped_count,
         "document_types": sorted(doc_types),
+        "file_reports": file_reports,
     }
     return prepared_items, summary

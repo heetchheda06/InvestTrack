@@ -1,17 +1,20 @@
 import { useRef, useState } from "react";
-import { Download, KeyRound, Link2, Lock, Shield, Sparkles, Unlink, Upload, Volume2 } from "lucide-react";
+import { Download, EyeOff, KeyRound, Link2, Lock, Shield, Sparkles, Unlink, Upload, Volume2 } from "lucide-react";
 import { api } from "../api/client";
 import { formatApiError } from "../utils/apiError";
 import { PasswordInput } from "../components/AuthWidgets";
+import ExportAllModal from "../components/ExportAllModal";
 import GoogleButton from "../components/GoogleButton";
 import SecurityCenter from "../components/SecurityCenter";
 import { useToast } from "../components/ToastContext";
+import { usePrivacy } from "../context/PrivacyContext";
 import { useProfiles } from "../context/ProfileContext";
 import { useScene } from "../context/SceneContext";
 import { isFirebaseConfigured, signInWithGoogle } from "../lib/firebase";
 
 export default function Settings({ user, onUserUpdated }) {
   const { showToast } = useToast();
+  const { settings: privacySettings, updateSettings: updatePrivacySettings } = usePrivacy();
   const { profiles, activeProfile } = useProfiles();
   const [backupScope, setBackupScope] = useState("profile");
   const [restoreTargetId, setRestoreTargetId] = useState(
@@ -46,6 +49,7 @@ export default function Settings({ user, onUserUpdated }) {
   const [restoreBackupPw, setRestoreBackupPw] = useState("");
   const [restoreAccountPw, setRestoreAccountPw] = useState("");
   const [restoreLoading, setRestoreLoading] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const fileInputRef = useRef(null);
 
   const handleChangePassword = async (e) => {
@@ -280,6 +284,106 @@ export default function Settings({ user, onUserUpdated }) {
         </div>
       </div>
 
+      <div className="card" style={{ marginBottom: "1.25rem" }}>
+        <div className="card-title">
+          <span>Privacy</span>
+          <EyeOff size={16} className="text-muted" />
+        </div>
+        <div className="auth-form">
+          <div className="form-group">
+            <label className="form-label" htmlFor="privacy-auto-hide">
+              Hide amounts automatically after
+            </label>
+            <select
+              id="privacy-auto-hide"
+              className="select"
+              value={String(privacySettings.hide_amounts_auto_seconds ?? 60)}
+              onChange={async (e) => {
+                try {
+                  await updatePrivacySettings({
+                    hide_amounts_auto_seconds: Number(e.target.value),
+                  });
+                  showToast("Privacy setting saved.");
+                } catch (err) {
+                  showToast(formatApiError(err), "error");
+                }
+              }}
+            >
+              <option value="30">30 seconds</option>
+              <option value="60">1 minute (default)</option>
+              <option value="300">5 minutes</option>
+              <option value="0">Never</option>
+            </select>
+          </div>
+
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.75rem",
+              cursor: "pointer",
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: "0.92rem" }}>
+                Ask for my PIN before showing amounts
+              </div>
+              <div className="text-muted" style={{ fontSize: "0.8rem" }}>
+                Requires your security PIN whenever you tap the eye button to reveal numbers
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(privacySettings.pin_to_reveal_amounts)}
+              onChange={async (e) => {
+                try {
+                  await updatePrivacySettings({
+                    pin_to_reveal_amounts: e.target.checked,
+                  });
+                  showToast("Privacy setting saved.");
+                } catch (err) {
+                  showToast(formatApiError(err), "error");
+                }
+              }}
+            />
+          </label>
+
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.75rem",
+              cursor: "pointer",
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: "0.92rem" }}>
+                Also hide percentages
+              </div>
+              <div className="text-muted" style={{ fontSize: "0.8rem" }}>
+                Hides return %, XIRR, and allocation % along with money amounts
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(privacySettings.also_hide_percentages)}
+              onChange={async (e) => {
+                try {
+                  await updatePrivacySettings({
+                    also_hide_percentages: e.target.checked,
+                  });
+                  showToast("Privacy setting saved.");
+                } catch (err) {
+                  showToast(formatApiError(err), "error");
+                }
+              }}
+            />
+          </label>
+        </div>
+      </div>
+
       <div className="grid-2">
         <div className="card">
           <div className="card-title">
@@ -401,6 +505,106 @@ export default function Settings({ user, onUserUpdated }) {
         </div>
       </div>
 
+      <div className="card" style={{ marginBottom: "1.25rem" }}>
+        <div className="card-title">
+          <span>Privacy</span>
+          <EyeOff size={16} className="text-muted" />
+        </div>
+        <div className="auth-form">
+          <div className="form-group">
+            <label className="form-label" htmlFor="privacy-auto-hide">
+              Hide amounts automatically after
+            </label>
+            <select
+              id="privacy-auto-hide"
+              className="select"
+              value={String(privacySettings.hide_amounts_auto_seconds ?? 60)}
+              onChange={async (e) => {
+                try {
+                  await updatePrivacySettings({
+                    hide_amounts_auto_seconds: Number(e.target.value),
+                  });
+                  showToast("Privacy setting saved.");
+                } catch (err) {
+                  showToast(formatApiError(err), "error");
+                }
+              }}
+            >
+              <option value="30">30 seconds</option>
+              <option value="60">1 minute (default)</option>
+              <option value="300">5 minutes</option>
+              <option value="0">Never</option>
+            </select>
+          </div>
+
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.75rem",
+              cursor: "pointer",
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: "0.92rem" }}>
+                Ask for my PIN before showing amounts
+              </div>
+              <div className="text-muted" style={{ fontSize: "0.8rem" }}>
+                Requires your security PIN whenever you tap the eye button to reveal numbers
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(privacySettings.pin_to_reveal_amounts)}
+              onChange={async (e) => {
+                try {
+                  await updatePrivacySettings({
+                    pin_to_reveal_amounts: e.target.checked,
+                  });
+                  showToast("Privacy setting saved.");
+                } catch (err) {
+                  showToast(formatApiError(err), "error");
+                }
+              }}
+            />
+          </label>
+
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.75rem",
+              cursor: "pointer",
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: "0.92rem" }}>
+                Also hide percentages
+              </div>
+              <div className="text-muted" style={{ fontSize: "0.8rem" }}>
+                Hides return %, XIRR, and allocation % along with money amounts
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(privacySettings.also_hide_percentages)}
+              onChange={async (e) => {
+                try {
+                  await updatePrivacySettings({
+                    also_hide_percentages: e.target.checked,
+                  });
+                  showToast("Privacy setting saved.");
+                } catch (err) {
+                  showToast(formatApiError(err), "error");
+                }
+              }}
+            />
+          </label>
+        </div>
+      </div>
+
       <div className="grid-2">
         <div className="card">
           <div className="card-title">
@@ -440,6 +644,20 @@ export default function Settings({ user, onUserUpdated }) {
               {backupLoading ? "Preparing..." : "Download protected copy"}
             </button>
           </form>
+          <div style={{ marginTop: "0.85rem", paddingTop: "0.85rem", borderTop: "1px solid var(--border)" }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ width: "100%" }}
+              onClick={() => setExportOpen(true)}
+            >
+              <Download size={15} /> Download all my data (Excel, CSV, PDF)
+            </button>
+            <div className="text-muted" style={{ fontSize: "0.78rem", marginTop: 6 }}>
+              Includes every investment, transaction, and detail you&apos;ve added.
+            </div>
+          </div>
+          <ExportAllModal open={exportOpen} onClose={() => setExportOpen(false)} />
         </div>
 
         <div className="card">

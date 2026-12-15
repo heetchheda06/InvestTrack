@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Download, Edit2, KeyRound, Lock, Plus, Trash2, Users, X } from "lucide-react";
 import { api } from "../api/client";
+import { Amount } from "../components/Amount";
 import { useToast } from "../components/ToastContext";
 import { parseProfileAvatar, useProfiles } from "../context/ProfileContext";
-import { formatINR } from "../utils/format";
 import { formatApiError } from "../utils/apiError";
 
 const RELATIONSHIPS = [
@@ -263,7 +263,7 @@ export default function Profiles() {
                     Portfolio Value
                   </div>
                   <div className="tabular-nums" style={{ fontSize: "1.3rem", fontWeight: 800 }}>
-                    {prof.is_locked ? "Locked" : formatINR(prof.current_value ?? 0)}
+                    {prof.is_locked ? "Locked" : <Amount value={prof.current_value ?? 0} />}
                   </div>
                 </div>
               </div>

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import csv
+import hashlib
 import io
 import os
 import re
@@ -34,6 +35,9 @@ ALLOWED_EXTENSIONS = {
     ".png",
     ".jpg",
     ".jpeg",
+    ".webp",
+    ".heic",
+    ".heif",
 }
 
 
@@ -57,6 +61,7 @@ class ParsedChunk:
     structured_rows: list[dict[str, Any]] = field(default_factory=list)
     image_b64: Optional[str] = None
     image_media_type: Optional[str] = None
+    layout: str = "table"
 
 
 @dataclass
@@ -65,18 +70,22 @@ class ParsedDocument:
     file_type: str
     chunks: list[ParsedChunk] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    file_hash: str = ""
+    layout_signature: str = ""
 
 
 _PAN_RE = re.compile(r"\b([A-Z]{5}[0-9]{4}[A-Z])\b")
 _AADHAAR_RE = re.compile(r"\b(\d{4}[\s-]?\d{4}[\s-]?\d{4})\b")
+_CARD_RE = re.compile(r"\b(\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4})\b")
 _LONG_ACCT_RE = re.compile(r"\b(\d{10,18})\b")
 
 
 def mask_sensitive_text(text: str) -> str:
-    """Mask PAN, Aadhaar, and long bank account numbers before sending text to an LLM."""
+    """Mask PAN, Aadhaar, card numbers, and long bank account numbers before sending text to an LLM."""
     if not text:
         return ""
     masked = _PAN_RE.sub(lambda m: f"XXXXX{m.group(1)[-5:]}", text)
+    masked = _CARD_RE.sub(lambda m: f"XXXX-XXXX-XXXX-{re.sub(r'[^0-9]', '', m.group(1))[-4:]}", masked)
     masked = _AADHAAR_RE.sub(lambda m: f"XXXX-XXXX-{re.sub(r'[^0-9]', '', m.group(1))[-4:]}", masked)
     masked = _LONG_ACCT_RE.sub(lambda m: f"XXXX{m.group(1)[-4:]}", masked)
     return masked
@@ -125,6 +134,12 @@ def validate_file_magic(filename: str, data: bytes) -> str:
     elif ext in (".jpg", ".jpeg"):
         if not data.startswith(b"\xff\xd8\xff") or (kind and kind.extension != "jpg"):
             raise UnsupportedFileError(f"'{filename}' is not a valid JPEG image.")
+    elif ext == ".webp":
+        if not (data.startswith(b"RIFF") and data[8:12] == b"WEBP"):
+            raise UnsupportedFileError(f"'{filename}' is not a valid WebP image.")
+    elif ext in (".heic", ".heif"):
+        if len(data) < 12 or data[4:8] != b"ftyp":
+            raise UnsupportedFileError(f"'{filename}' is not a valid HEIC image.")
     elif ext in (".xlsx", ".docx"):
         if not data.startswith(b"PK\x03\x04"):
             raise UnsupportedFileError(f"'{filename}' is not a valid Office Open XML file.")
@@ -366,21 +381,24 @@ def _parse_pdf(
             combined_text = (text + "\n\n[Extracted Tables]\n" + "\n".join(table_lines)).strip()
 
         if len(text) < 25 and not table_lines:
-            # Scanned PDF page -> render PNG for vision / OCR
-            pix = page.get_pixmap(dpi=150)
-            img_b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")
-            ocr_text = _try_tesseract_bytes(pix.tobytes("png"))
+            # Scanned PDF page -> resize to <=1600px JPEG for vision AI (no local OCR)
+            pix = page.get_pixmap(dpi=140)
+            jpeg_bytes, is_blurry = _resize_image_to_jpeg(pix.tobytes("png"))
+            img_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
             chunks.append(
                 ParsedChunk(
                     file_name=filename,
                     location=f"Page {page_idx + 1}",
-                    text=mask_sensitive_text(ocr_text or "[Scanned PDF page]"),
+                    text="[Scanned PDF page]",
                     image_b64=img_b64,
-                    image_media_type="image/png",
+                    image_media_type="image/jpeg",
+                    layout="image",
                 )
             )
-            if not ocr_text:
-                warnings.append(f"Page {page_idx + 1} appears scanned; using vision extraction.")
+            if is_blurry:
+                warnings.append(f"We couldn't read page {page_idx + 1} clearly. The scan looks blurry or blank.")
+            else:
+                warnings.append(f"Page {page_idx + 1} is a scanned page; reading it visually.")
         else:
             chunks.append(
                 ParsedChunk(
@@ -448,36 +466,84 @@ def _parse_docx(filename: str, data: bytes) -> ParsedDocument:
     return ParsedDocument(file_name=filename, file_type="docx", chunks=chunks)
 
 
-def _try_tesseract_bytes(img_bytes: bytes) -> str:
-    try:
-        import pytesseract
-        from PIL import Image
+_MONTH_NAMES = {
+    "jan", "january", "feb", "february", "mar", "march", "apr", "april",
+    "may", "jun", "june", "jul", "july", "aug", "august", "sep", "sept",
+    "september", "oct", "october", "nov", "november", "dec", "december",
+}
 
-        img = Image.open(io.BytesIO(img_bytes))
-        return (pytesseract.image_to_string(img) or "").strip()
+
+def _detect_chunk_layout(headers: list[str]) -> str:
+    month_hits = sum(1 for h in headers if h.strip().lower() in _MONTH_NAMES)
+    return "month_grid" if month_hits >= 3 else "table"
+
+
+def _compute_layout_signature(doc: ParsedDocument) -> str:
+    tokens: list[str] = [doc.file_type]
+    for ch in doc.chunks[:4]:
+        tokens.append(ch.layout)
+        if ch.structured_rows:
+            keys = sorted(k.strip().lower() for k in ch.structured_rows[0].keys() if k != "_row")
+            tokens.extend(keys[:12])
+        else:
+            words = re.findall(r"[a-z]{3,}", (ch.text or "")[:400].lower())
+            tokens.extend(sorted(set(words))[:10])
+    return hashlib.sha256("|".join(tokens).encode("utf-8")).hexdigest()[:16]
+
+
+def _resize_image_to_jpeg(data: bytes, max_side: int = 1600) -> tuple[bytes, bool]:
+    """Convert any supported image (including HEIC/WebP/PNG) to <=1600px JPEG and check blurriness."""
+    try:
+        import pillow_heif
+        pillow_heif.register_heif_opener()
     except Exception:
-        return ""
+        pass
+    from PIL import Image, ImageFilter, ImageStat
+
+    img = Image.open(io.BytesIO(data))
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    elif img.mode == "L":
+        img = img.convert("RGB")
+
+    w, h = img.size
+    if max(w, h) > max_side:
+        scale = max_side / float(max(w, h))
+        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+
+    # Lightweight blur / blank check using edge filter mean (crop 2px border artifact)
+    gray = img.convert("L").resize((256, 256))
+    gray_std = ImageStat.Stat(gray).stddev[0]
+    edges = gray.filter(ImageFilter.FIND_EDGES).crop((2, 2, 254, 254))
+    edge_mean = ImageStat.Stat(edges).mean[0]
+    is_blurry = gray_std < 3.0 or edge_mean < 1.2
+
+    out = io.BytesIO()
+    img.save(out, format="JPEG", quality=82, optimize=True)
+    return out.getvalue(), is_blurry
 
 
 def _parse_image(filename: str, data: bytes, ext: str) -> ParsedDocument:
-    from PIL import Image
-
     try:
-        img = Image.open(io.BytesIO(data))
-        img.verify()
+        jpeg_bytes, is_blurry = _resize_image_to_jpeg(data, max_side=1600)
     except Exception as exc:
-        raise UnreadableFileError(f"Could not read image '{filename}': {exc}")
+        raise UnreadableFileError(
+            f"We couldn't read '{filename}'. Please try a clearer JPG or PNG photo."
+        ) from exc
 
-    media_type = "image/png" if ext == ".png" else "image/jpeg"
-    b64 = base64.b64encode(data).decode("ascii")
-    ocr_text = _try_tesseract_bytes(data)
+    if is_blurry:
+        raise UnreadableFileError(
+            f"We couldn't read '{filename}'. The photo looks blurry or blank. Try a clearer photo."
+        )
 
+    b64 = base64.b64encode(jpeg_bytes).decode("ascii")
     chunk = ParsedChunk(
         file_name=filename,
         location="Image",
-        text=mask_sensitive_text(ocr_text or "[Uploaded investment screenshot/image]"),
+        text="[Uploaded investment photo/screenshot]",
         image_b64=b64,
-        image_media_type=media_type,
+        image_media_type="image/jpeg",
+        layout="image",
     )
     return ParsedDocument(file_name=filename, file_type="image", chunks=[chunk])
 
@@ -487,29 +553,40 @@ def parse_uploaded_file(
 ) -> ParsedDocument:
     """Validate and parse any supported investment file into masked text/tables/images."""
     ext = validate_file_magic(filename, data)
+    fhash = hashlib.sha256(data).hexdigest()
+
     if ext == ".csv":
-        return _parse_csv(filename, data)
-    if ext in (".xlsx", ".xls"):
-        return _parse_excel(filename, data, ext)
-    if ext == ".pdf":
-        return _parse_pdf(filename, data, password=pdf_password)
-    if ext in (".docx", ".doc"):
+        doc = _parse_csv(filename, data)
+    elif ext in (".xlsx", ".xls"):
+        doc = _parse_excel(filename, data, ext)
+    elif ext == ".pdf":
+        doc = _parse_pdf(filename, data, password=pdf_password)
+    elif ext in (".docx", ".doc"):
         if ext == ".doc":
-            # Best-effort text extraction if legacy .doc
             text = _decode_text(data)
-            return ParsedDocument(
+            doc = ParsedDocument(
                 file_name=filename,
                 file_type="doc",
-                chunks=[ParsedChunk(file_name=filename, location="Document", text=mask_sensitive_text(text))],
+                chunks=[ParsedChunk(file_name=filename, location="Document", text=mask_sensitive_text(text), layout="document")],
             )
-        return _parse_docx(filename, data)
-    if ext == ".txt":
+        else:
+            doc = _parse_docx(filename, data)
+    elif ext == ".txt":
         text = _decode_text(data)
-        return ParsedDocument(
+        doc = ParsedDocument(
             file_name=filename,
             file_type="txt",
-            chunks=[ParsedChunk(file_name=filename, location="Text", text=mask_sensitive_text(text))],
+            chunks=[ParsedChunk(file_name=filename, location="Text", text=mask_sensitive_text(text), layout="document")],
         )
-    if ext in (".png", ".jpg", ".jpeg"):
-        return _parse_image(filename, data, ext)
-    raise UnsupportedFileError(f"Unsupported extension: {ext}")
+    elif ext in (".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif"):
+        doc = _parse_image(filename, data, ext)
+    else:
+        raise UnsupportedFileError(f"Unsupported extension: {ext}")
+
+    for ch in doc.chunks:
+        if ch.structured_rows:
+            headers = [k for k in ch.structured_rows[0].keys() if k != "_row"]
+            ch.layout = _detect_chunk_layout(headers)
+    doc.file_hash = fhash
+    doc.layout_signature = _compute_layout_signature(doc)
+    return doc

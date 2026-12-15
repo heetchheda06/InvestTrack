@@ -15,21 +15,22 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api/client";
+import { Amount } from "../components/Amount";
 import { AssetTypeBadge } from "../components/AssetBadge";
 import { useToast } from "../components/ToastContext";
 import { useProfiles } from "../context/ProfileContext";
-import { ASSET_TYPES, ASSET_TYPE_MAP, formatINR } from "../utils/format";
+import { ASSET_TYPES, ASSET_TYPE_MAP } from "../utils/format";
 
-const ACCEPTED_EXTS = ".xlsx,.xls,.csv,.pdf,.docx,.doc,.txt,.png,.jpg,.jpeg";
+const ACCEPTED_EXTS = ".xlsx,.xls,.csv,.pdf,.docx,.doc,.txt,.png,.jpg,.jpeg,.webp,.heic,.heif";
 const MAX_FILES = 10;
 const MAX_SIZE_BYTES = 20 * 1024 * 1024;
 
 const PROGRESS_STEPS = [
   { key: "uploading", label: "Uploading" },
-  { key: "reading", label: "Reading" },
-  { key: "extracting", label: "Extracting" },
-  { key: "categorising", label: "Categorising" },
-  { key: "ready", label: "Ready for review" },
+  { key: "reading", label: "Looking at your file" },
+  { key: "extracting", label: "Figuring out what it is" },
+  { key: "categorising", label: "Reading the details" },
+  { key: "ready", label: "Ready to check" },
 ];
 
 function formatBytes(bytes) {
@@ -70,6 +71,34 @@ export default function SmartImport() {
   const [committing, setCommitting] = useState(false);
   const [commitResult, setCommitResult] = useState(null);
   const [undoing, setUndoing] = useState(false);
+  const [docTypes, setDocTypes] = useState([]);
+  const [reclassifyingFile, setReclassifyingFile] = useState("");
+
+  useEffect(() => {
+    api.getSmartImportDocTypes()
+      .then((res) => setDocTypes(Array.isArray(res) ? res : (res?.document_types || [])))
+      .catch(() => {});
+  }, []);
+
+  const handleReclassify = async (fileName, newDocType) => {
+    if (!job || !newDocType) return;
+    setReclassifyingFile(fileName);
+    setError("");
+    try {
+      const updated = await api.reclassifySmartImportFile(job.id, fileName, newDocType);
+      setJob(updated);
+      const readyIds = new Set(
+        (updated.items || []).filter((i) => !i.needs_attention).map((i) => i.id)
+      );
+      setSelectedIds(
+        readyIds.size > 0 ? readyIds : new Set((updated.items || []).map((i) => i.id))
+      );
+    } catch (err) {
+      setError(getFriendlyError(err));
+    } finally {
+      setReclassifyingFile("");
+    }
+  };
 
   const handleAddFiles = (incomingList) => {
     setError("");
@@ -537,9 +566,10 @@ export default function SmartImport() {
           >
             <div>
               <div style={{ fontWeight: 700, fontSize: "1.02rem" }}>
-                {job.summary?.total_found ?? job.items.length} items found ·{" "}
-                <span className="text-gain">{job.summary?.ready ?? 0} ready</span> ·{" "}
-                <span style={{ color: "var(--warn)" }}>{job.summary?.needs_review ?? 0} need review</span>
+                {job.summary?.files_read ?? (job.file_names?.length || 1)} file(s) read,{" "}
+                {job.summary?.total_found ?? job.items.length} items found,{" "}
+                <span className="text-gain">{job.summary?.ready ?? 0} ready</span>,{" "}
+                <span style={{ color: "var(--warn)" }}>{job.summary?.needs_review ?? 0} need a check</span>
               </div>
               <div className="text-muted" style={{ fontSize: "0.82rem" }}>
                 Detected: {(job.summary?.document_types || []).join(", ") || "statement"} · Nothing is saved until you click Import Selected
@@ -573,6 +603,71 @@ export default function SmartImport() {
               </button>
             </div>
           </div>
+
+          {/* File Classification & "Wrong type? Change it" */}
+          {Array.isArray(job.summary?.file_reports) && job.summary.file_reports.length > 0 && (
+            <div className="glass-card" style={{ padding: "14px 18px", marginBottom: 16 }}>
+              <div style={{ fontWeight: 600, fontSize: "0.9rem", marginBottom: 10 }}>
+                What we found in your files
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {job.summary.file_reports.map((rep) => (
+                  <div
+                    key={rep.file_name}
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                      background: "var(--surface-soft, rgba(148,163,184,0.08))",
+                      border: rep.needs_help ? "1px solid var(--warn)" : "1px solid var(--border)",
+                    }}
+                  >
+                    <div style={{ minWidth: 200, flex: 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span style={{ fontWeight: 600, fontSize: "0.88rem" }}>{rep.file_name}</span>
+                        <span className="badge badge-info" style={{ fontSize: "0.75rem" }}>
+                          {rep.document_type_label || rep.document_type}
+                        </span>
+                        <ConfidenceBadge score={rep.confidence ?? 0.7} />
+                        {rep.needs_help && (
+                          <span style={{ color: "var(--warn)", fontSize: "0.78rem", fontWeight: 600 }}>
+                            Needs your help
+                          </span>
+                        )}
+                      </div>
+                      {rep.message && (
+                        <div className="text-muted" style={{ fontSize: "0.8rem", marginTop: 4 }}>
+                          {rep.message}
+                        </div>
+                      )}
+                    </div>
+                    {docTypes.length > 0 && (
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.8rem" }}>
+                        <span className="text-muted">Wrong type? Change it:</span>
+                        <select
+                          className="input"
+                          style={{ padding: "4px 8px", fontSize: "0.8rem", minWidth: 190 }}
+                          value={rep.document_type || "unknown_financial_document"}
+                          disabled={reclassifyingFile === rep.file_name}
+                          onChange={(e) => handleReclassify(rep.file_name, e.target.value)}
+                        >
+                          {docTypes.map((dt) => (
+                            <option key={dt.value} value={dt.value}>
+                              {dt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Category Review Tabs */}
           <div className="asset-tabs" role="tablist">
@@ -882,7 +977,7 @@ export default function SmartImport() {
                     {ext.transactions?.length > 0 && (
                       <div className="text-muted" style={{ marginTop: "0.5rem", fontSize: "0.8rem" }}>
                         Detected {ext.transactions.length} transaction(s), e.g.{" "}
-                        {ext.transactions[0].type} {formatINR(ext.transactions[0].amount)} on {ext.transactions[0].date || "today"}
+                        {ext.transactions[0].type} <Amount value={ext.transactions[0].amount} /> on {ext.transactions[0].date || "today"}
                       </div>
                     )}
                   </div>

@@ -3,6 +3,8 @@ import { Canvas, useFrame } from "@react-three/fiber";
 import { Html, OrbitControls } from "@react-three/drei";
 import { useNavigate } from "react-router-dom";
 import * as THREE from "three";
+import { Amount, MASKED_AMOUNT, MASKED_PERCENT, Percent as PercentValue } from "../components/Amount";
+import { usePrivacy } from "../context/PrivacyContext";
 import { useScene } from "../context/SceneContext";
 import {
   ASSET_TYPES,
@@ -101,7 +103,7 @@ function Planet({
   );
 }
 
-function CentralCore({ totalValue, returnPct, theme }) {
+function CentralCore({ totalValue, returnPct, theme, amountsVisible, alsoHidePct }) {
   const coreRef = useRef();
 
   useFrame(({ clock }) => {
@@ -138,13 +140,13 @@ function CentralCore({ totalValue, returnPct, theme }) {
         <div className="hero-core-label">
           <span className="hero-core-kicker">Net Worth</span>
           <span className="hero-core-value tabular-nums">
-            {formatINR(totalValue, { compact: true })}
+            {amountsVisible ? formatINR(totalValue, { compact: true }) : MASKED_AMOUNT}
           </span>
           <span
             className={`badge ${returnPct >= 0 ? "badge-gain" : "badge-loss"}`}
             style={{ fontSize: "0.7rem" }}
           >
-            {formatTrendPct(returnPct)}
+            {!amountsVisible && alsoHidePct ? MASKED_PERCENT : formatTrendPct(returnPct)}
           </span>
         </div>
       </Html>
@@ -167,6 +169,7 @@ export default function PortfolioHero3D({
     tabHidden,
     playPlanetHover,
   } = useScene();
+  const { amountsVisible, settings: privacySettings } = usePrivacy();
 
   const containerRef = useRef(null);
   const [inView, setInView] = useState(true);
@@ -219,7 +222,7 @@ export default function PortfolioHero3D({
           <div>
             <div className="kpi-label">Your portfolio in 3D</div>
             <div className="kpi-value tabular-nums">
-              {formatINR(summary.current_value)}
+              <Amount value={summary.current_value} />
             </div>
           </div>
           <span
@@ -227,7 +230,7 @@ export default function PortfolioHero3D({
               summary.return_pct >= 0 ? "badge-gain" : "badge-loss"
             }`}
           >
-            {formatTrendPct(summary.return_pct)}
+            <PercentValue value={summary.return_pct} trend />
           </span>
         </div>
         {isNarrowMobile ? (
@@ -250,9 +253,9 @@ export default function PortfolioHero3D({
                     <span style={{ fontWeight: 600 }}>{a.label}</span>
                   </div>
                   <div className="text-right tabular-nums">
-                    <strong>{formatINR(alloc.current_value)}</strong>
+                    <strong><Amount value={alloc.current_value} /></strong>
                     <span className="text-muted" style={{ marginLeft: 6, fontSize: "0.8rem" }}>
-                      {alloc.percentage}%
+                      <PercentValue value={alloc.percentage} />
                     </span>
                   </div>
                 </button>
@@ -277,7 +280,7 @@ export default function PortfolioHero3D({
                 >
                   <span>{a.label}</span>
                   <span className="asset-tab-count">
-                    {alloc ? `${alloc.percentage}%` : "0%"}
+                    <PercentValue value={alloc ? alloc.percentage : 0} />
                   </span>
                 </button>
               );
@@ -309,7 +312,7 @@ export default function PortfolioHero3D({
                 style={{ background: hoveredInfo.asset.color }}
               />
               <span className="tabular-nums">
-                {hoveredInfo.asset.label} · {formatINR(hoveredInfo.alloc.current_value)} · {hoveredInfo.alloc.percentage}%
+                {hoveredInfo.asset.label} · <Amount value={hoveredInfo.alloc.current_value} /> · <PercentValue value={hoveredInfo.alloc.percentage} />
               </span>
             </div>
           )}
@@ -344,6 +347,8 @@ export default function PortfolioHero3D({
             totalValue={summary.current_value}
             returnPct={summary.return_pct}
             theme={theme}
+            amountsVisible={amountsVisible}
+            alsoHidePct={Boolean(privacySettings?.also_hide_percentages)}
           />
 
           {ASSET_TYPES.map((asset, idx) => (

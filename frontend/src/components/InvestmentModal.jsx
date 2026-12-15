@@ -15,17 +15,96 @@ import {
   daysBetweenISO,
   diffDatesToTenure,
   formatDate,
-  formatINR,
-  formatSignedINR,
-  formatSignedPct,
   formatTenureVerbose,
   getInvestmentTenureParts,
   normalizeTenure,
   pnlClass,
   todayIST,
 } from "../utils/format";
+import { Amount, MASKED_AMOUNT, Percent as PercentValue } from "./Amount";
+import { usePrivacy } from "../context/PrivacyContext";
 import { useToast } from "./ToastContext";
 import { useScene } from "../context/SceneContext";
+
+export const ASSET_FIELD_CONFIG = {
+  stock_etf: {
+    fields: [
+      "name",
+      "symbol",
+      "platform",
+      "stock_quantity",
+      "stock_avg_price",
+      "current_price",
+      "stock_purchase_date",
+      "notes",
+    ],
+    showExpiryDate: false,
+    showMaturingStatus: false,
+  },
+  mutual_fund: {
+    fields: [
+      "name",
+      "symbol",
+      "platform",
+      "folio_number",
+      "invested_amount",
+      "current_value",
+      "sip_status",
+      "units_held_manual",
+      "current_price",
+      "notes",
+    ],
+    showExpiryDate: false,
+    showMaturingStatus: false,
+  },
+  fd: {
+    fields: [
+      "name",
+      "platform",
+      "fd_number",
+      "principal_amount",
+      "interest_rate",
+      "tenure",
+      "start_date",
+      "maturity_date",
+      "compounding_frequency",
+      "fd_calc_method",
+      "maturity_amount",
+      "tds_note",
+      "notes",
+    ],
+    showExpiryDate: false,
+    showMaturingStatus: true,
+  },
+  lic: {
+    fields: [
+      "name",
+      "platform",
+      "policy_number",
+      "sum_assured",
+      "premium_amount",
+      "premium_frequency",
+      "start_date",
+      "current_value",
+      "maturity_date",
+      "notes",
+    ],
+    showExpiryDate: true,
+    showMaturingStatus: true,
+  },
+  other: {
+    fields: [
+      "name",
+      "platform",
+      "start_date",
+      "current_value",
+      "maturity_date",
+      "notes",
+    ],
+    showExpiryDate: true,
+    showMaturingStatus: true,
+  },
+};
 
 function todayISO() {
   return todayIST();
@@ -92,6 +171,7 @@ export default function InvestmentModal({
 }) {
   const { showToast } = useToast();
   const { celebrate } = useScene();
+  const { amountsVisible } = usePrivacy();
   const [form, setForm] = useState(EMPTY_FORM);
   const [errors, setErrors] = useState({});
   const [submitError, setSubmitError] = useState("");
@@ -100,6 +180,7 @@ export default function InvestmentModal({
   const [tenureHint, setTenureHint] = useState("");
   const [showFormula, setShowFormula] = useState(false);
   const [showAdvancedFd, setShowAdvancedFd] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState(null);
 
   useEffect(() => {
     if (!open) return;
@@ -108,6 +189,7 @@ export default function InvestmentModal({
     setTenureHint("");
     setShowFormula(false);
     setShowAdvancedFd(false);
+    setPendingConfirm(null);
     if (initial) {
       const tParts = getInvestmentTenureParts(initial);
       const calcMatFromStart =
@@ -131,7 +213,16 @@ export default function InvestmentModal({
             : ""),
         interest_rate: initial.interest_rate ?? "",
         start_date: initial.start_date || todayISO(),
-        maturity_date: initial.maturity_date || "",
+        maturity_date: initial.asset_type === "stock_etf" ? "" : initial.maturity_date || "",
+        stock_quantity:
+          initial.asset_type === "stock_etf"
+            ? String(initial.metrics?.units_held ?? 0)
+            : "",
+        stock_avg_price:
+          initial.asset_type === "stock_etf"
+            ? String(initial.metrics?.average_buy_price ?? initial.metrics?.avg_buy_price ?? 0)
+            : "",
+        stock_purchase_date: initial.start_date || todayISO(),
         folio_number: initial.folio_number || "",
         invested_amount:
           initial.invested_amount ??
@@ -188,6 +279,7 @@ export default function InvestmentModal({
   const isFD = form.asset_type === "fd";
   const isLIC = form.asset_type === "lic";
   const isOther = form.asset_type === "other";
+  const fieldCfg = ASSET_FIELD_CONFIG[form.asset_type] || ASSET_FIELD_CONFIG.other;
 
   const fdCalc = useMemo(() => {
     if (!isFD) return null;
@@ -304,15 +396,17 @@ export default function InvestmentModal({
     if (!form.name.trim()) {
       next.name = isMF ? "Fund Name is required." : "Name is required.";
     }
-    if (isStock && !initial) {
-      if (form.stock_quantity !== "" && Number(form.stock_quantity) <= 0) {
+    if (isStock) {
+      if (form.stock_quantity === "" || Number(form.stock_quantity) <= 0) {
         next.stock_quantity = "Quantity must be greater than 0.";
       }
-      if (form.stock_avg_price !== "" && Number(form.stock_avg_price) < 0) {
-        next.stock_avg_price = "Average price cannot be negative.";
+      if (form.stock_avg_price === "" || Number(form.stock_avg_price) < 0) {
+        next.stock_avg_price = "Average Buy Price (₹) is required.";
       }
-    }
-    if (form.current_price !== "" && Number(form.current_price) < 0) {
+      if (form.current_price === "" || Number(form.current_price) < 0) {
+        next.current_price = "Current Price (₹) is required.";
+      }
+    } else if (form.current_price !== "" && Number(form.current_price) < 0) {
       next.current_price = "Price cannot be negative.";
     }
     if (isMF) {
@@ -363,10 +457,27 @@ export default function InvestmentModal({
     return Object.keys(next).length === 0;
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const executeSave = async (skipConfirm = false) => {
     setSubmitError("");
     if (!validate()) return;
+
+    const oldQty = Number(initial?.metrics?.units_held ?? 0);
+    const oldAvg = Number(initial?.metrics?.average_buy_price ?? initial?.metrics?.avg_buy_price ?? 0);
+    const newQty = Number(form.stock_quantity || 0);
+    const newAvg = Number(form.stock_avg_price || 0);
+    const holdingChanged =
+      Boolean(initial) &&
+      isStock &&
+      (Math.abs(newQty - oldQty) > 1e-6 || Math.abs(newAvg - oldAvg) > 1e-4);
+
+    if (holdingChanged && !skipConfirm) {
+      const avgLabel = amountsVisible ? `₹${newAvg.toLocaleString("en-IN")}` : MASKED_AMOUNT;
+      setPendingConfirm({
+        message: `This will update your holding from ${oldQty} to ${newQty} shares at an average of ${avgLabel}. Continue?`,
+      });
+      return;
+    }
+    setPendingConfirm(null);
 
     const payload = {
       name: form.name.trim(),
@@ -380,10 +491,10 @@ export default function InvestmentModal({
       start_date:
         isFD || isLIC || isOther
           ? form.start_date || null
-          : isStock && !initial
+          : isStock
           ? form.stock_purchase_date || null
           : null,
-      maturity_date: form.maturity_date || null,
+      maturity_date: fieldCfg.showExpiryDate || isFD ? form.maturity_date || null : null,
       // MF fields
       folio_number: isMF ? form.folio_number.trim() || null : null,
       invested_amount: isMF ? toNumOrNull(form.invested_amount) : null,
@@ -429,7 +540,13 @@ export default function InvestmentModal({
       sum_assured: isLIC ? toNumOrNull(form.sum_assured) : null,
       premium_amount: isLIC ? toNumOrNull(form.premium_amount) : null,
       premium_frequency: isLIC ? form.premium_frequency || null : null,
-      status: form.status || "active",
+      status: isStock
+        ? newQty <= 0
+          ? "closed"
+          : "active"
+        : fieldCfg.showMaturingStatus
+        ? form.status || "active"
+        : "active",
       notes: form.notes.trim() || null,
     };
 
@@ -438,6 +555,51 @@ export default function InvestmentModal({
       const saved = initial
         ? await api.updateInvestment(initial.id, payload)
         : await api.createInvestment(payload);
+
+      if (holdingChanged) {
+        const adjDate = todayISO();
+        const oldTotal = oldQty * oldAvg;
+        const newTotal = newQty * newAvg;
+        if (newQty > oldQty && newTotal >= oldTotal - 1e-4) {
+          const diffQty = Math.round((newQty - oldQty) * 1e6) / 1e6;
+          const diffAmt = Math.max(0, Math.round((newTotal - oldTotal) * 100) / 100);
+          await api.createTransaction({
+            investment_id: saved.id,
+            type: "buy",
+            date: adjDate,
+            quantity: diffQty,
+            price: diffQty > 0 ? Math.round((diffAmt / diffQty) * 10000) / 10000 : newAvg,
+            amount: diffAmt,
+            fees: 0,
+            notes: "Holding adjustment",
+          });
+        } else {
+          if (oldQty > 0) {
+            await api.createTransaction({
+              investment_id: saved.id,
+              type: "sell",
+              date: adjDate,
+              quantity: oldQty,
+              price: oldAvg,
+              amount: Math.round(oldQty * oldAvg * 100) / 100,
+              fees: 0,
+              notes: "Holding adjustment (re-cost)",
+            });
+          }
+          if (newQty > 0) {
+            await api.createTransaction({
+              investment_id: saved.id,
+              type: "buy",
+              date: adjDate,
+              quantity: newQty,
+              price: newAvg,
+              amount: Math.round(newQty * newAvg * 100) / 100,
+              fees: 0,
+              notes: "Holding adjustment (re-cost)",
+            });
+          }
+        }
+      }
 
       // Create opening transaction on add so Dashboard monthly chart & history stay consistent
       if (!initial) {
@@ -481,6 +643,11 @@ export default function InvestmentModal({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    executeSave(false);
   };
 
   return createPortal(
@@ -575,13 +742,43 @@ export default function InvestmentModal({
             {isStock && (
               <>
                 <div className="form-group">
-                  <label className="form-label">Current Price (₹)</label>
+                  <label className="form-label">Quantity (number of shares) *</label>
                   <input
                     className="input"
                     type="number"
                     step="any"
                     min="0"
-                    placeholder="0.00"
+                    placeholder="e.g. 50"
+                    value={form.stock_quantity}
+                    onChange={(e) => handleChange("stock_quantity", e.target.value)}
+                  />
+                  {errors.stock_quantity && (
+                    <span className="form-error">{errors.stock_quantity}</span>
+                  )}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Average Buy Price (₹) *</label>
+                  <input
+                    className="input"
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="e.g. 350.00"
+                    value={form.stock_avg_price}
+                    onChange={(e) => handleChange("stock_avg_price", e.target.value)}
+                  />
+                  {errors.stock_avg_price && (
+                    <span className="form-error">{errors.stock_avg_price}</span>
+                  )}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Current Price (₹) *</label>
+                  <input
+                    className="input"
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="e.g. 390.00"
                     value={form.current_price}
                     onChange={(e) => handleChange("current_price", e.target.value)}
                   />
@@ -589,71 +786,36 @@ export default function InvestmentModal({
                     <span className="form-error">{errors.current_price}</span>
                   )}
                 </div>
-
-                {!initial && (
-                  <>
-                    <div className="form-group">
-                      <label className="form-label">Quantity</label>
-                      <input
-                        className="input"
-                        type="number"
-                        step="any"
-                        min="0"
-                        placeholder="e.g. 25"
-                        value={form.stock_quantity}
-                        onChange={(e) => handleChange("stock_quantity", e.target.value)}
-                      />
-                      {errors.stock_quantity && (
-                        <span className="form-error">{errors.stock_quantity}</span>
-                      )}
+                <div className="form-group">
+                  <label className="form-label">Purchase Date</label>
+                  <input
+                    className="input"
+                    type="date"
+                    value={form.stock_purchase_date}
+                    onChange={(e) => handleChange("stock_purchase_date", e.target.value)}
+                  />
+                </div>
+                {stockQty > 0 && (
+                  <div
+                    className="form-group full"
+                    style={{
+                      padding: "0.85rem 1rem",
+                      borderRadius: "var(--radius-sm)",
+                      background: "var(--surface-2)",
+                      border: "1px solid var(--border)",
+                    }}
+                  >
+                    <div style={{ fontSize: "0.75rem", fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)", marginBottom: "0.4rem" }}>
+                      Live Preview
                     </div>
-                    <div className="form-group">
-                      <label className="form-label">Average Buy Price (₹)</label>
-                      <input
-                        className="input"
-                        type="number"
-                        step="any"
-                        min="0"
-                        placeholder="0.00"
-                        value={form.stock_avg_price}
-                        onChange={(e) => handleChange("stock_avg_price", e.target.value)}
-                      />
-                      {errors.stock_avg_price && (
-                        <span className="form-error">{errors.stock_avg_price}</span>
-                      )}
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", fontSize: "0.9rem" }}>
+                      <span>Invested: <strong className="tabular-nums"><Amount value={stockInvested} /></strong></span>
+                      <span>Current Value: <strong className="tabular-nums"><Amount value={stockValue} /></strong></span>
+                      <span className={pnlClass(stockPnl)}>
+                        Profit / Loss: <strong className="tabular-nums"><Amount value={stockPnl} signed /></strong> (<PercentValue value={stockReturnPct} signed />)
+                      </span>
                     </div>
-                    <div className="form-group">
-                      <label className="form-label">Purchase Date</label>
-                      <input
-                        className="input"
-                        type="date"
-                        value={form.stock_purchase_date}
-                        onChange={(e) => handleChange("stock_purchase_date", e.target.value)}
-                      />
-                    </div>
-                    {stockQty > 0 && (
-                      <div
-                        className="form-group full"
-                        style={{
-                          padding: "0.85rem 1rem",
-                          borderRadius: "var(--radius-sm)",
-                          background: "var(--surface-2)",
-                          border: "1px solid var(--border)",
-                        }}
-                      >
-                        <div style={{ fontSize: "0.75rem", fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)", marginBottom: "0.4rem" }}>
-                          Live Preview
-                        </div>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", fontSize: "0.9rem" }}>
-                          <span>Invested: <strong className="tabular-nums">{formatINR(stockInvested)}</strong></span>
-                          <span>Current Value: <strong className="tabular-nums">{formatINR(stockValue)}</strong></span>
-                          <span className={pnlClass(stockPnl)}>
-                            P&amp;L: <strong className="tabular-nums">{formatSignedINR(stockPnl)}</strong> ({formatSignedPct(stockReturnPct)})
-                          </span>
-                        </div>
-                      </div>
-                    )}
-                  </>
+                  </div>
                 )}
               </>
             )}
@@ -851,10 +1013,10 @@ export default function InvestmentModal({
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", fontSize: "0.95rem" }}>
                       <span className={pnlClass(mfPnl)}>
-                        Gain / Loss: <strong className="tabular-nums">{formatSignedINR(mfPnl)}</strong>
+                        Gain / Loss: <strong className="tabular-nums"><Amount value={mfPnl} signed /></strong>
                       </span>
                       <span className={pnlClass(mfReturnPct)}>
-                        Return: <strong className="tabular-nums">{formatSignedPct(mfReturnPct)}</strong>
+                        Return: <strong className="tabular-nums"><PercentValue value={mfReturnPct} signed /></strong>
                       </span>
                     </div>
                   </div>
@@ -1091,9 +1253,9 @@ export default function InvestmentModal({
                         </div>
                         <div className="tabular-nums" style={{ fontWeight: 800, fontSize: "1.1rem" }}>
                           {form.maturity_amount_is_manual && form.maturity_amount !== ""
-                            ? formatINR(Number(form.maturity_amount))
+                            ? <Amount value={Number(form.maturity_amount)} />
                             : fdCalc?.maturityAmount !== null
-                            ? formatINR(fdCalc.maturityAmount)
+                            ? <Amount value={fdCalc.maturityAmount} />
                             : "—"}
                         </div>
                       </div>
@@ -1101,9 +1263,9 @@ export default function InvestmentModal({
                         <div className="text-muted" style={{ fontSize: "0.75rem" }}>Interest Earned</div>
                         <div className="text-gain tabular-nums" style={{ fontWeight: 700 }}>
                           {form.maturity_amount_is_manual && form.maturity_amount !== ""
-                            ? formatSignedINR(Number(form.maturity_amount) - Number(form.principal_amount || 0))
+                            ? <Amount value={Number(form.maturity_amount) - Number(form.principal_amount || 0)} signed />
                             : fdCalc?.interestEarned !== null
-                            ? formatSignedINR(fdCalc.interestEarned)
+                            ? <Amount value={fdCalc.interestEarned} signed />
                             : "—"}
                         </div>
                       </div>
@@ -1233,33 +1395,33 @@ export default function InvestmentModal({
                               Full periods (k): <strong>{fdCalc.k}</strong> · Leftover days: <strong>{fdCalc.leftoverDays}</strong> (basis {fdCalc.denom} days)
                             </div>
                             <div>
-                              After compounding: {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)}/{fdCalc.n})^{fdCalc.k} = <strong>{formatINR(fdCalc.compoundedAmount)}</strong>
+                              After compounding: <Amount value={Number(form.principal_amount || 0)} /> × (1 + {fdCalc.r.toFixed(4)}/{fdCalc.n})^{fdCalc.k} = <strong><Amount value={fdCalc.compoundedAmount} /></strong>
                             </div>
                             {fdCalc.leftoverDays > 0 && (
                               <div>
-                                Simple interest for {fdCalc.leftoverDays} days: <strong>{formatINR(fdCalc.simpleInterestDays)}</strong> → Unrounded: <strong>{formatINR(fdCalc.rawMaturity)}</strong>
+                                Simple interest for {fdCalc.leftoverDays} days: <strong><Amount value={fdCalc.simpleInterestDays} /></strong> → Unrounded: <strong><Amount value={fdCalc.rawMaturity} /></strong>
                               </div>
                             )}
                             <div>
-                              Rounding ({fdCalc.roundingMode}): <strong>{formatINR(fdCalc.maturityAmount)}</strong>
+                              Rounding ({fdCalc.roundingMode}): <strong><Amount value={fdCalc.maturityAmount} /></strong>
                             </div>
                           </>
                         ) : fdCalc.calcMethod === "simple" ? (
                           <>
                             <div>
-                              FD = {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)} × {fdCalc.yearsT?.toFixed(4)}) = <strong>{formatINR(fdCalc.rawMaturity)}</strong>
+                              FD = <Amount value={Number(form.principal_amount || 0)} /> × (1 + {fdCalc.r.toFixed(4)} × {fdCalc.yearsT?.toFixed(4)}) = <strong><Amount value={fdCalc.rawMaturity} /></strong>
                             </div>
                             <div style={{ fontSize: "0.75rem", marginTop: "0.2rem" }}>
-                              T = {fdCalc.totalDays ? `${fdCalc.totalDays} days ÷ ${fdCalc.denom}` : "Years + Months/12 + Days/365"} = {fdCalc.yearsT?.toFixed(4)} years · Rounding ({fdCalc.roundingMode}): <strong>{formatINR(fdCalc.maturityAmount)}</strong>
+                              T = {fdCalc.totalDays ? `${fdCalc.totalDays} days ÷ ${fdCalc.denom}` : "Years + Months/12 + Days/365"} = {fdCalc.yearsT?.toFixed(4)} years · Rounding ({fdCalc.roundingMode}): <strong><Amount value={fdCalc.maturityAmount} /></strong>
                             </div>
                           </>
                         ) : (
                           <>
                             <div>
-                              FD = {Number(form.principal_amount || 0).toLocaleString("en-IN")} × (1 + {fdCalc.r.toFixed(4)}/{fdCalc.n})^({fdCalc.n} × {fdCalc.yearsT?.toFixed(4)}) = <strong>{formatINR(fdCalc.rawMaturity)}</strong>
+                              FD = <Amount value={Number(form.principal_amount || 0)} /> × (1 + {fdCalc.r.toFixed(4)}/{fdCalc.n})^({fdCalc.n} × {fdCalc.yearsT?.toFixed(4)}) = <strong><Amount value={fdCalc.rawMaturity} /></strong>
                             </div>
                             <div style={{ fontSize: "0.75rem", marginTop: "0.2rem" }}>
-                              T = {fdCalc.totalDays ? `${fdCalc.totalDays} days ÷ ${fdCalc.denom}` : "Years + Months/12 + Days/365"} = {fdCalc.yearsT?.toFixed(4)} years · Rounding ({fdCalc.roundingMode}): <strong>{formatINR(fdCalc.maturityAmount)}</strong>
+                              T = {fdCalc.totalDays ? `${fdCalc.totalDays} days ÷ ${fdCalc.denom}` : "Years + Months/12 + Days/365"} = {fdCalc.yearsT?.toFixed(4)} years · Rounding ({fdCalc.roundingMode}): <strong><Amount value={fdCalc.maturityAmount} /></strong>
                             </div>
                           </>
                         )}
@@ -1448,9 +1610,11 @@ export default function InvestmentModal({
               </>
             )}
 
-            {!isFD && (
+            {fieldCfg.showExpiryDate && (
               <div className="form-group">
-                <label className="form-label">Expiry / Maturity Date (optional)</label>
+                <label className="form-label">
+                  {isLIC ? "Maturity Date (optional)" : "Expiry / Maturity Date (optional)"}
+                </label>
                 <input
                   className="input"
                   type="date"
@@ -1463,7 +1627,7 @@ export default function InvestmentModal({
               </div>
             )}
 
-            {initial && (
+            {initial && fieldCfg.showMaturingStatus && (
               <div className="form-group full">
                 <label className="form-label">Status</label>
                 <div className="segmented-control" role="radiogroup" aria-label="Investment status">
@@ -1494,6 +1658,43 @@ export default function InvestmentModal({
             </div>
             </div>
           </div>
+
+          {pendingConfirm && (
+            <div
+              className="alert-banner"
+              style={{
+                margin: "0 1.25rem 0.75rem",
+                background: "rgba(99, 102, 241, 0.12)",
+                border: "1px solid rgba(99, 102, 241, 0.35)",
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "0.75rem",
+              }}
+            >
+              <span style={{ fontSize: "0.88rem", fontWeight: 500 }}>
+                {pendingConfirm.message}
+              </span>
+              <div style={{ display: "flex", gap: "0.5rem" }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setPendingConfirm(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={saving}
+                  onClick={() => executeSave(true)}
+                >
+                  {saving ? "Saving..." : "Continue"}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="modal-footer">
             <button type="button" className="btn btn-secondary" onClick={onClose}>

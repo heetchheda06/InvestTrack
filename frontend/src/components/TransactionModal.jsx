@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { api } from "../api/client";
-import { TRANSACTION_TYPES, formatINR } from "../utils/format";
+import { TRANSACTION_TYPES } from "../utils/format";
 import { useToast } from "./ToastContext";
 
 function todayISO() {
@@ -234,7 +234,7 @@ export default function TransactionModal({
                 step="any"
                 min="0"
                 disabled={hasQtyAndPrice}
-                placeholder={hasQtyAndPrice ? formatINR(computedAmount) : "0.00"}
+                placeholder={hasQtyAndPrice ? String(computedAmount) : "0.00"}
                 value={hasQtyAndPrice ? computedAmount : form.amount}
                 onChange={(e) => handleChange("amount", e.target.value)}
               />

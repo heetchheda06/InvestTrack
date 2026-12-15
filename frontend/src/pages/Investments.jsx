@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Edit2, IndianRupee, Pause, Play, Plus, Search, Sparkles, Trash2, Wallet } from "lucide-react";
+import { Download, Edit2, IndianRupee, Pause, Play, Plus, Search, Sparkles, Tag, Trash2, TrendingDown, TrendingUp, Wallet, X } from "lucide-react";
 import { api } from "../api/client";
+import { Amount, Percent as PercentValue } from "../components/Amount";
 import { AssetAvatar, AssetIcon, AssetTypeBadge } from "../components/AssetBadge";
 import ConfirmModal from "../components/ConfirmModal";
+import ExportAllModal from "../components/ExportAllModal";
 import InvestmentModal from "../components/InvestmentModal";
+import TransactionModal from "../components/TransactionModal";
 import { TableSkeleton } from "../components/Skeleton";
 import { useToast } from "../components/ToastContext";
 import {
@@ -13,11 +16,7 @@ import {
   ASSET_TYPE_MAP,
   UNIT_BASED_TYPES,
   formatDate,
-  formatINR,
-  formatSignedINR,
-  formatSignedPct,
   formatTenureShort,
-  formatTrendPct,
   getInvestmentTenureParts,
   pnlClass,
 } from "../utils/format";
@@ -63,6 +62,8 @@ export default function Investments() {
   const [editing, setEditing] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
+  const [stockTxState, setStockTxState] = useState(null);
+  const [exportOpen, setExportOpen] = useState(false);
   const [quickAmountInv, setQuickAmountInv] = useState(null);
   const [quickAmountVal, setQuickAmountVal] = useState("");
   const [quickAmountSaving, setQuickAmountSaving] = useState(false);
@@ -181,10 +182,16 @@ export default function Investments() {
     if (quickAmountVal === "" || Number(quickAmountVal) < 0) return;
     setQuickAmountSaving(true);
     try {
-      await api.quickUpdateValue(quickAmountInv.id, {
-        current_value: Number(quickAmountVal),
-      });
-      showToast("Current amount updated.");
+      const payload =
+        quickAmountInv.asset_type === "stock_etf"
+          ? { current_price: Number(quickAmountVal) }
+          : { current_value: Number(quickAmountVal) };
+      await api.quickUpdateValue(quickAmountInv.id, payload);
+      showToast(
+        quickAmountInv.asset_type === "stock_etf"
+          ? "Current price updated."
+          : "Current amount updated."
+      );
       setQuickAmountInv(null);
       window.dispatchEvent(new Event("investtrack:alerts-updated"));
       loadInvestments();
@@ -217,6 +224,12 @@ export default function Investments() {
             onClick={() => navigate("/smart-import")}
           >
             <Sparkles size={16} /> Smart Import
+          </button>
+          <button
+            className="btn btn-secondary"
+            onClick={() => setExportOpen(true)}
+          >
+            <Download size={16} /> Download all my data
           </button>
           <button
             className="btn btn-primary desktop-add-btn"
@@ -298,25 +311,25 @@ export default function Investments() {
           <div className="tab-summary-item">
             <span className="tab-summary-label">Invested</span>
             <span className="tab-summary-value">
-              {formatINR(tabSummary.total_invested)}
+              <Amount value={tabSummary.total_invested} />
             </span>
           </div>
           <div className="tab-summary-item">
             <span className="tab-summary-label">Current Value</span>
             <span className="tab-summary-value">
-              {formatINR(tabSummary.current_value)}
+              <Amount value={tabSummary.current_value} />
             </span>
           </div>
           <div className="tab-summary-item">
             <span className="tab-summary-label">Total P&amp;L</span>
             <span className={`tab-summary-value ${pnlClass(tabSummary.total_pnl)}`}>
-              {formatSignedINR(tabSummary.total_pnl)}{" "}
+              <Amount value={tabSummary.total_pnl} signed />{" "}
               <span
                 className={`badge ${
                   tabSummary.return_pct >= 0 ? "badge-gain" : "badge-loss"
                 }`}
               >
-                {formatTrendPct(tabSummary.return_pct)}
+                <PercentValue value={tabSummary.return_pct} trend />
               </span>
             </span>
           </div>
@@ -327,7 +340,7 @@ export default function Investments() {
                 tabSummary.xirr !== null ? pnlClass(tabSummary.xirr) : "text-muted"
               }`}
             >
-              {tabSummary.xirr !== null ? formatSignedPct(tabSummary.xirr) : "—"}
+              {tabSummary.xirr !== null ? <PercentValue value={tabSummary.xirr} signed /> : "—"}
             </span>
           </div>
         </div>
@@ -538,14 +551,10 @@ export default function Investments() {
                               {m.units_held}
                             </td>
                             <td className="text-right" data-label="Avg Buy Price">
-                              {m.average_buy_price !== null
-                                ? formatINR(m.average_buy_price)
-                                : "—"}
+                              <Amount value={m.average_buy_price} />
                             </td>
                             <td className="text-right" data-label="Current Price">
-                              {inv.current_price !== null
-                                ? formatINR(inv.current_price)
-                                : "—"}
+                              <Amount value={inv.current_price} />
                             </td>
                           </>
                         )}
@@ -562,7 +571,7 @@ export default function Investments() {
                               )}
                             </td>
                             <td className="text-right" data-label="SIP Amount">
-                              {inv.sip_amount ? formatINR(inv.sip_amount) : "—"}
+                              {inv.sip_amount ? <Amount value={inv.sip_amount} /> : "—"}
                             </td>
                             <td data-label="Next SIP Date">
                               {inv.sip_status === "active"
@@ -575,7 +584,7 @@ export default function Investments() {
                         {isFdTab && (
                           <>
                             <td className="text-right" data-label="Principal">
-                              {formatINR(inv.principal_amount ?? m.total_invested)}
+                              <Amount value={inv.principal_amount ?? m.total_invested} />
                             </td>
                             <td className="text-right" data-label="Rate">
                               {inv.interest_rate !== null
@@ -592,7 +601,7 @@ export default function Investments() {
                               {formatDate(inv.maturity_date)}
                             </td>
                             <td className="text-right" data-label="Maturity Amount" style={{ fontWeight: 700 }}>
-                              <div>{formatINR(m.fd_maturity_amount ?? inv.maturity_amount)}</div>
+                              <div><Amount value={m.fd_maturity_amount ?? inv.maturity_amount} /></div>
                               {inv.maturity_amount_is_manual && (
                                 <span className="badge badge-neutral" style={{ fontSize: "0.68rem" }}>
                                   Manually set
@@ -619,9 +628,7 @@ export default function Investments() {
                               {formatDate(m.next_premium_due)}
                             </td>
                             <td className="text-right" data-label="Sum Assured">
-                              {inv.sum_assured !== null
-                                ? formatINR(inv.sum_assured)
-                                : "—"}
+                              <Amount value={inv.sum_assured} />
                             </td>
                           </>
                         )}
@@ -635,24 +642,24 @@ export default function Investments() {
                         {!isFdTab && (
                           <>
                             <td className="text-right" data-label="Invested">
-                              {formatINR(m.total_invested)}
+                              <Amount value={m.total_invested} />
                             </td>
                             <td
                               className="text-right"
                               data-label="Current Value"
                               style={{ fontWeight: 700 }}
                             >
-                              {formatINR(m.current_value)}
+                              <Amount value={m.current_value} />
                             </td>
                             <td
                               className={`text-right ${pnlClass(m.total_pnl)}`}
                               data-label="Total P&L"
                               style={{ fontWeight: 600 }}
                             >
-                              <div>{formatSignedINR(m.total_pnl)}</div>
+                              <div><Amount value={m.total_pnl} signed /></div>
                               {(isUnitTab || isMfTab || isLicTab) && (
                                 <div style={{ fontSize: "0.75rem" }}>
-                                  {formatTrendPct(m.return_pct)}
+                                  <PercentValue value={m.return_pct} trend />
                                 </div>
                               )}
                             </td>
@@ -670,7 +677,7 @@ export default function Investments() {
                                   : "badge-neutral"
                               }`}
                             >
-                              {formatTrendPct(m.return_pct)}
+                              <PercentValue value={m.return_pct} trend />
                             </span>
                           </td>
                         )}
@@ -689,25 +696,42 @@ export default function Investments() {
                                 : undefined
                             }
                           >
-                            {m.xirr !== null
-                              ? `${m.xirr_is_approximate ? "~" : ""}${formatSignedPct(m.xirr)}`
-                              : "—"}
+                            {m.xirr !== null ? (
+                              <>
+                                {m.xirr_is_approximate ? "~" : ""}
+                                <PercentValue value={m.xirr} signed />
+                              </>
+                            ) : (
+                              "—"
+                            )}
                           </td>
                         )}
 
                         <td data-label="Status">
-                          <span
-                            className={`badge ${
-                              inv.status === "closed"
-                                ? "badge-neutral"
-                                : inv.status === "matured"
-                                ? "badge-warn"
-                                : "badge-gain"
-                            }`}
-                            style={{ textTransform: "capitalize" }}
-                          >
-                            {inv.status || "active"}
-                          </span>
+                          {inv.asset_type === "stock_etf" ? (
+                            <span
+                              className={`badge ${
+                                inv.status === "closed" || (m.units_held ?? 0) <= 0
+                                  ? "badge-neutral"
+                                  : "badge-gain"
+                              }`}
+                            >
+                              {inv.status === "closed" || (m.units_held ?? 0) <= 0 ? "Sold" : "Holding"}
+                            </span>
+                          ) : (
+                            <span
+                              className={`badge ${
+                                inv.status === "closed"
+                                  ? "badge-neutral"
+                                  : inv.status === "matured"
+                                  ? "badge-warn"
+                                  : "badge-gain"
+                              }`}
+                              style={{ textTransform: "capitalize" }}
+                            >
+                              {inv.status || "active"}
+                            </span>
+                          )}
                         </td>
 
                         <td
@@ -715,6 +739,35 @@ export default function Investments() {
                           data-label="Actions"
                           onClick={(e) => e.stopPropagation()}
                         >
+                          {inv.asset_type === "stock_etf" && (
+                            <>
+                              <button
+                                className="btn btn-ghost btn-sm text-gain"
+                                title="Buy more"
+                                onClick={() => setStockTxState({ investment: inv, type: "buy" })}
+                              >
+                                <TrendingUp size={14} />
+                              </button>
+                              <button
+                                className="btn btn-ghost btn-sm text-loss"
+                                title="Sell"
+                                disabled={(m.units_held ?? 0) <= 0}
+                                onClick={() => setStockTxState({ investment: inv, type: "sell" })}
+                              >
+                                <TrendingDown size={14} />
+                              </button>
+                              <button
+                                className="btn btn-ghost btn-sm"
+                                title="Update price"
+                                onClick={() => {
+                                  setQuickAmountInv(inv);
+                                  setQuickAmountVal(String(inv.current_price ?? ""));
+                                }}
+                              >
+                                <Tag size={14} />
+                              </button>
+                            </>
+                          )}
                           {inv.asset_type === "mutual_fund" && (
                             <>
                               <button
@@ -795,7 +848,11 @@ export default function Investments() {
         <div className="modal-backdrop" onClick={() => setQuickAmountInv(null)}>
           <div className="modal" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3 className="modal-title">Update Current Amount</h3>
+              <h3 className="modal-title">
+                {quickAmountInv.asset_type === "stock_etf"
+                  ? "Update Price"
+                  : "Update Current Amount"}
+              </h3>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
@@ -811,7 +868,11 @@ export default function Investments() {
                   {quickAmountInv.name}
                 </p>
                 <div className="form-group">
-                  <label className="form-label">Current Value (₹) *</label>
+                  <label className="form-label">
+                    {quickAmountInv.asset_type === "stock_etf"
+                      ? "Current Price (₹) *"
+                      : "Current Value (₹) *"}
+                  </label>
                   <input
                     className="input"
                     type="number"
@@ -845,6 +906,22 @@ export default function Investments() {
           </div>
         </div>
       )}
+
+      <TransactionModal
+        open={Boolean(stockTxState)}
+        investmentId={stockTxState?.investment?.id}
+        assetType="stock_etf"
+        defaultType={stockTxState?.type || "buy"}
+        maxSellQty={stockTxState?.investment?.metrics?.units_held}
+        onClose={() => setStockTxState(null)}
+        onSaved={() => {
+          setStockTxState(null);
+          window.dispatchEvent(new Event("investtrack:alerts-updated"));
+          loadInvestments();
+        }}
+      />
+
+      <ExportAllModal open={exportOpen} onClose={() => setExportOpen(false)} />
 
       <button
         type="button"

@@ -2429,3 +2429,46 @@ tr:last-child td {
     display: none;
   }
 }
+
+/* Privacy / Hide amounts */
+.amount-masked {
+  display: inline-block;
+  min-width: 7.5ch;
+  letter-spacing: 0.04em;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.amount-revealed {
+  animation: amountFadeIn 0.22s ease-out;
+}
+
+@keyframes amountFadeIn {
+  from {
+    opacity: 0.25;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .amount-revealed {
+    animation: none;
+  }
+}
+
+.privacy-eye-btn {
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+}
+
+@media print {
+  .amount-revealed {
+    visibility: hidden;
+  }
+}

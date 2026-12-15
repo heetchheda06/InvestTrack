@@ -28,12 +28,14 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import AlertsPanel from "../components/AlertsPanel";
+import { Amount, Percent as PercentValue, PrivacyEyeButton } from "../components/Amount";
 import AnimatedNumber from "../components/AnimatedNumber";
 import { AssetAvatar } from "../components/AssetBadge";
 import ErrorBoundary from "../components/ErrorBoundary";
 import InvestmentModal from "../components/InvestmentModal";
 import { DashboardSkeleton } from "../components/Skeleton";
 import TiltCard from "../components/TiltCard";
+import { usePrivacy } from "../context/PrivacyContext";
 import { useScene } from "../context/SceneContext";
 import {
   ASSET_TYPE_MAP,
@@ -41,7 +43,6 @@ import {
   formatINR,
   formatSignedINR,
   formatSignedPct,
-  formatTrendPct,
   pnlClass,
 } from "../utils/format";
 
@@ -125,7 +126,7 @@ function ChartTooltip({ active, payload, label, isCurrency = true }) {
         {label || item.name}
       </div>
       <div className="tabular-nums" style={{ color: "var(--highlight)", fontWeight: 700 }}>
-        {isCurrency ? formatINR(item.value) : item.value}
+        {isCurrency ? <Amount value={item.value} /> : item.value}
       </div>
     </div>
   );
@@ -133,6 +134,7 @@ function ChartTooltip({ active, payload, label, isCurrency = true }) {
 
 export default function Dashboard() {
   const { effectsDisabled, celebrate } = useScene();
+  const { amountsVisible } = usePrivacy();
   const [data, setData] = useState(null);
   const [activeAlerts, setActiveAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -340,7 +342,11 @@ export default function Dashboard() {
         />
       </div>
 
-      {/* Summary KPIs with Tilt-on-Hover */}
+      {/* Summary KPIs with Group Header & Tilt-on-Hover */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.6rem" }}>
+        <span className="kpi-label" style={{ margin: 0 }}>Portfolio Summary</span>
+        <PrivacyEyeButton showLabel />
+      </div>
       <div className="kpi-grid">
         <TiltCard className="kpi-card">
           <div className="kpi-card-head">
@@ -350,10 +356,14 @@ export default function Dashboard() {
             </span>
           </div>
           <div className="kpi-value">
-            <AnimatedNumber value={summary.total_invested} formatter={formatINR} />
+            {amountsVisible ? (
+              <AnimatedNumber value={summary.total_invested} formatter={formatINR} />
+            ) : (
+              <Amount value={summary.total_invested} />
+            )}
           </div>
           <div className="kpi-sub">
-            Returned: <span className="tabular-nums">{formatINR(summary.total_returned)}</span>
+            Returned: <Amount value={summary.total_returned} />
           </div>
         </TiltCard>
 
@@ -365,7 +375,11 @@ export default function Dashboard() {
             </span>
           </div>
           <div className="kpi-value">
-            <AnimatedNumber value={summary.current_value} formatter={formatINR} />
+            {amountsVisible ? (
+              <AnimatedNumber value={summary.current_value} formatter={formatINR} />
+            ) : (
+              <Amount value={summary.current_value} />
+            )}
           </div>
           <div className="kpi-sub">Across all asset classes</div>
         </TiltCard>
@@ -389,7 +403,11 @@ export default function Dashboard() {
             </span>
           </div>
           <div className={`kpi-value ${pnlClass(summary.total_pnl)}`}>
-            <AnimatedNumber value={summary.total_pnl} formatter={formatSignedINR} />
+            {amountsVisible ? (
+              <AnimatedNumber value={summary.total_pnl} formatter={formatSignedINR} />
+            ) : (
+              <Amount value={summary.total_pnl} signed />
+            )}
           </div>
           <div className="kpi-sub">
             <span
@@ -397,7 +415,7 @@ export default function Dashboard() {
                 summary.return_pct >= 0 ? "badge-gain" : "badge-loss"
               }`}
             >
-              {formatTrendPct(summary.return_pct)}
+              <PercentValue value={summary.return_pct} trend />
             </span>
             <span>overall return</span>
           </div>
@@ -416,7 +434,7 @@ export default function Dashboard() {
             }`}
           >
             {summary.xirr !== null ? (
-              <AnimatedNumber value={summary.xirr} formatter={formatSignedPct} />
+              <PercentValue value={summary.xirr} signed />
             ) : (
               "—"
             )}
@@ -454,9 +472,7 @@ export default function Dashboard() {
           </span>
           <span style={{ fontWeight: 700, fontSize: "0.98rem" }}>
             Active SIPs: {summary.active_sips_count ?? 0} ·{" "}
-            <span className="tabular-nums">
-              {formatINR(summary.active_sips_monthly_total ?? 0)}
-            </span>{" "}
+            <Amount value={summary.active_sips_monthly_total ?? 0} />{" "}
             per month
           </span>
         </div>
@@ -505,7 +521,7 @@ export default function Dashboard() {
                     className="tabular-nums"
                     style={{ fontWeight: 800, fontSize: "0.95rem" }}
                   >
-                    {formatINR(summary.current_value, { compact: true })}
+                    <Amount value={summary.current_value} compact />
                   </span>
                 </div>
               </div>
@@ -534,7 +550,7 @@ export default function Dashboard() {
                       {item.label}
                     </span>
                     <span className="tabular-nums" style={{ fontWeight: 600 }}>
-                      {item.percentage}% ({formatINR(item.current_value, { compact: true })})
+                      <PercentValue value={item.percentage} /> (<Amount value={item.current_value} compact />)
                     </span>
                   </div>
                 ))}
@@ -572,7 +588,7 @@ export default function Dashboard() {
                     tick={{ fontSize: 11, fill: "var(--text-muted)" }}
                     axisLine={false}
                     tickLine={false}
-                    tickFormatter={(v) => `₹${Math.round(v / 1000)}k`}
+                    tickFormatter={(v) => (amountsVisible ? `₹${Math.round(v / 1000)}k` : "₹ •••")}
                   />
                   <Tooltip content={<ChartTooltip />} />
                   <Bar
@@ -663,10 +679,10 @@ export default function Dashboard() {
                   </div>
                   <div className="text-right tabular-nums">
                     <div className="text-gain" style={{ fontWeight: 700 }}>
-                      {formatSignedINR(item.total_pnl)}
+                      <Amount value={item.total_pnl} signed />
                     </div>
                     <span className="badge badge-gain">
-                      {formatTrendPct(item.return_pct)}
+                      <PercentValue value={item.return_pct} trend />
                     </span>
                   </div>
                 </Link>
@@ -705,10 +721,10 @@ export default function Dashboard() {
                   </div>
                   <div className="text-right tabular-nums">
                     <div className="text-loss" style={{ fontWeight: 700 }}>
-                      {formatSignedINR(item.total_pnl)}
+                      <Amount value={item.total_pnl} signed />
                     </div>
                     <span className="badge badge-loss">
-                      {formatTrendPct(item.return_pct)}
+                      <PercentValue value={item.return_pct} trend />
                     </span>
                   </div>
                 </Link>
@@ -751,7 +767,7 @@ export default function Dashboard() {
                       In {m.days_remaining} day{m.days_remaining === 1 ? "" : "s"}
                     </span>
                     <div style={{ fontSize: "0.82rem", marginTop: 3, fontWeight: 600 }}>
-                      {formatINR(m.current_value)}
+                      <Amount value={m.current_value} />
                     </div>
                   </div>
                 </Link>
@@ -796,7 +812,7 @@ export default function Dashboard() {
                     </span>
                     {p.estimated_amount && (
                       <div style={{ fontSize: "0.82rem", marginTop: 3, fontWeight: 600 }}>
-                        {formatINR(p.estimated_amount)}
+                        <Amount value={p.estimated_amount} />
                       </div>
                     )}
                   </div>

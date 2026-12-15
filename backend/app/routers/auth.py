@@ -1342,6 +1342,74 @@ def get_security_activity(
     ]
 
 
+class PrivacySettingsUpdate(BaseModel):
+    hide_amounts_auto_seconds: Literal[0, 30, 60, 300] = 60
+    pin_to_reveal_amounts: bool = False
+    also_hide_percentages: bool = False
+
+
+class VerifyPinRevealRequest(BaseModel):
+    pin: str = Field(..., min_length=4, max_length=6)
+
+
+@router.get("/privacy-settings")
+def get_privacy_settings(user=Depends(get_current_user)):
+    auto_sec = getattr(user, "hide_amounts_auto_seconds", None)
+    return {
+        "hide_amounts_auto_seconds": 60 if auto_sec is None else int(auto_sec),
+        "pin_to_reveal_amounts": bool(getattr(user, "pin_to_reveal_amounts", False)),
+        "also_hide_percentages": bool(getattr(user, "also_hide_percentages", False)),
+    }
+
+
+@router.put("/privacy-settings")
+def update_privacy_settings(
+    payload: PrivacySettingsUpdate,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    store.update_user_fields(
+        user.id,
+        {
+            "hide_amounts_auto_seconds": int(payload.hide_amounts_auto_seconds),
+            "pin_to_reveal_amounts": bool(payload.pin_to_reveal_amounts),
+            "also_hide_percentages": bool(payload.also_hide_percentages),
+        },
+    )
+    return {
+        "hide_amounts_auto_seconds": int(payload.hide_amounts_auto_seconds),
+        "pin_to_reveal_amounts": bool(payload.pin_to_reveal_amounts),
+        "also_hide_percentages": bool(payload.also_hide_percentages),
+    }
+
+
+@router.post("/verify-pin-reveal")
+def verify_pin_to_reveal(
+    payload: VerifyPinRevealRequest,
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    ident = f"user:{user.id}"
+    _check_lockout(store, "pin_reveal", ident)
+    if not user.pin_hash or not verify_secret(payload.pin, user.pin_hash):
+        _record_failure(store, "pin_reveal", ident, user=user, request=request)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect PIN.",
+        )
+    _clear_failures(store, "pin_reveal", ident)
+    dev = parse_device_info(request.headers.get("user-agent"))
+    store.add_audit_log(
+        user.id,
+        "amounts_shown",
+        details="Amounts revealed after PIN verification",
+        device_info=dev,
+        result="success",
+    )
+    return {"verified": True}
+
+
 @router.post("/account/delete")
 def schedule_account_deletion(
     payload: DeleteAccountRequest,

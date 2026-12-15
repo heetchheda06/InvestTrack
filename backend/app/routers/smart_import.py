@@ -28,7 +28,12 @@ from sqlalchemy.orm import sessionmaker
 from ..calculations import calculate_fd_maturity, diff_tenure
 from ..database import SessionLocal
 from ..security import get_active_profile, get_current_user, get_unlocked_profile_ids
-from ..smart_import.extractor import extract_documents, parse_flexible_date
+from ..smart_import.extractor import (
+    DOCUMENT_TYPE_LABELS,
+    DOCUMENT_TYPES,
+    extract_documents,
+    parse_flexible_date,
+)
 from ..smart_import.parser import (
     MAX_FILES_PER_BATCH,
     PasswordProtectedPDFError,
@@ -59,13 +64,16 @@ def _utc_now_naive() -> datetime:
 
 
 def _cleanup_old_temp_dirs() -> None:
-    cutoff = datetime.now(timezone.utc).timestamp() - 24 * 3600
+    cutoff = datetime.now(timezone.utc).timestamp() - 3600
     try:
         for entry in os.scandir(TEMP_ROOT):
             if entry.is_dir() and entry.stat().st_mtime < cutoff:
                 shutil.rmtree(entry.path, ignore_errors=True)
     except Exception:
         pass
+
+
+_USER_LAYOUT_HINTS: dict[int, dict[str, str]] = {}
 
 
 def _get_bg_store(db_bind=None):
@@ -85,6 +93,8 @@ def _process_job_files(
     file_records: list[dict[str, Any]],
     pdf_password: Optional[str] = None,
     db_bind=None,
+    user_id: Optional[int] = None,
+    forced_types: Optional[dict[str, str]] = None,
 ) -> None:
     store, db = _get_bg_store(db_bind=db_bind)
     keep_temp = False
@@ -125,7 +135,7 @@ def _process_job_files(
                 )
             except Exception as exc:
                 updated_files.append(
-                    {"name": fname, "size": fsize, "status": "error", "error": f"Parse error: {type(exc).__name__}"}
+                    {"name": fname, "size": fsize, "status": "error", "error": f"Couldn't read this file ({type(exc).__name__})."}
                 )
 
         if not parsed_docs:
@@ -134,7 +144,7 @@ def _process_job_files(
                 {
                     "status": "failed",
                     "file_names_json": json.dumps(updated_files),
-                    "error_message": "No readable investment content found in the uploaded file(s).",
+                    "error_message": "We couldn't find any readable investment details in these files.",
                 },
             )
             return
@@ -146,8 +156,16 @@ def _process_job_files(
         existing_invs = store.list_investments(profile_id=getattr(store.get_import_job(job_id), "profile_id", None))
 
         store.update_import_job(job_id, {"status": "categorising"})
-        items_data, summary = extract_documents(parsed_docs, existing_invs)
+        hints = _USER_LAYOUT_HINTS.get(user_id or 0)
+        items_data, summary = extract_documents(
+            parsed_docs,
+            existing_invs,
+            forced_types=forced_types,
+            user_layout_hints=hints,
+        )
 
+        # Keep temp dir briefly (max 1h) only if user might re-classify, deleted on commit or 1h cleanup
+        keep_temp = True
         store.replace_import_items(job_id, items_data)
         store.update_import_job(
             job_id,
@@ -219,6 +237,11 @@ async def upload_files_for_smart_import(
 ):
     client_ip = request.client.host if request.client else "unknown"
     _check_upload_rate_limit(store, client_ip)
+    if not store.check_and_record_rate_limit(f"smart_import_daily:{user.id}", max_calls=100, window_seconds=86400):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="You've reached today's file reading limit. Please try again tomorrow.",
+        )
     _cleanup_old_temp_dirs()
 
     if target_profile_id is not None:
@@ -347,6 +370,60 @@ def get_import_job_status(
         if job.profile_id and not store.get_profile(job.profile_id, owner_user_id=profile.owner_user_id):
             raise HTTPException(status_code=404, detail="Import job not found.")
     return _serialize_job(job)
+
+
+@router.get("/document-types")
+def list_document_types():
+    return [{"value": k, "label": v} for k, v in DOCUMENT_TYPE_LABELS.items()]
+
+
+class ReclassifyRequest(BaseModel):
+    file_name: str
+    document_type: str
+
+
+@router.post("/jobs/{job_id}/reclassify")
+def reclassify_job_file(
+    job_id: str,
+    payload: ReclassifyRequest,
+    user=Depends(get_current_user),
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
+    if payload.document_type not in DOCUMENT_TYPES:
+        raise HTTPException(status_code=400, detail="Unsupported document type.")
+    job = store.get_import_job(job_id, profile_id=profile.id) or store.get_import_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Import job not found.")
+
+    summary_prev = json.loads(job.summary_json) if job.summary_json else {}
+    for rep in summary_prev.get("file_reports", []):
+        if rep.get("file_name") == payload.file_name and rep.get("layout_signature"):
+            _USER_LAYOUT_HINTS.setdefault(user.id, {})[rep["layout_signature"]] = payload.document_type
+
+    temp_dir = os.path.join(TEMP_ROOT, job_id)
+    if os.path.isdir(temp_dir):
+        orig_files = json.loads(job.file_names_json or "[]")
+        disk_files = sorted(os.listdir(temp_dir))
+        file_records = []
+        for idx, fname_disk in enumerate(disk_files):
+            meta = orig_files[idx] if idx < len(orig_files) else {"name": fname_disk, "size": 0}
+            file_records.append(
+                {"name": meta["name"], "size": meta.get("size", 0), "temp_path": os.path.join(temp_dir, fname_disk)}
+            )
+        db_bind = store.db.get_bind() if isinstance(store, SQLStore) else None
+        _process_job_files(
+            job_id,
+            temp_dir,
+            file_records,
+            db_bind=db_bind,
+            user_id=user.id,
+            forced_types={payload.file_name: payload.document_type},
+        )
+    if isinstance(store, SQLStore):
+        store.db.expire_all()
+    updated = store.get_import_job(job_id, profile_id=profile.id) or store.get_import_job(job_id)
+    return _serialize_job(updated)
 
 
 class UpdateImportItemRequest(BaseModel):

@@ -14,20 +14,20 @@ import {
 } from "recharts";
 import { Bell, Lock, Users } from "lucide-react";
 import { api } from "../api/client";
+import { Amount, MASKED_AMOUNT, Percent as PercentValue } from "../components/Amount";
 import { DashboardSkeleton } from "../components/Skeleton";
+import { usePrivacy } from "../context/PrivacyContext";
 import { parseProfileAvatar, useProfiles } from "../context/ProfileContext";
 import {
   ASSET_TYPE_MAP,
   formatDate,
   formatINR,
-  formatSignedINR,
-  formatSignedPct,
-  formatTrendPct,
   pnlClass,
 } from "../utils/format";
 
 export default function FamilyOverview() {
   const { selectProfile } = useProfiles();
+  const { amountsVisible } = usePrivacy();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -76,27 +76,27 @@ export default function FamilyOverview() {
       <div className="kpi-grid">
         <div className="card">
           <div className="kpi-label">Family Invested</div>
-          <div className="kpi-value tabular-nums">{formatINR(summary.total_invested)}</div>
+          <div className="kpi-value tabular-nums"><Amount value={summary.total_invested} /></div>
         </div>
         <div className="card">
           <div className="kpi-label">Family Current Value</div>
-          <div className="kpi-value tabular-nums">{formatINR(summary.current_value)}</div>
+          <div className="kpi-value tabular-nums"><Amount value={summary.current_value} /></div>
         </div>
         <div className="card">
           <div className="kpi-label">Family P&amp;L</div>
           <div className={`kpi-value tabular-nums ${pnlClass(summary.total_pnl)}`}>
-            {formatSignedINR(summary.total_pnl)}
+            <Amount value={summary.total_pnl} signed />
           </div>
           <div className="kpi-sub">
             <span className={`badge ${summary.return_pct >= 0 ? "badge-gain" : "badge-loss"}`}>
-              {formatTrendPct(summary.return_pct)}
+              <PercentValue value={summary.return_pct} trend />
             </span>
           </div>
         </div>
         <div className="card">
           <div className="kpi-label">Family XIRR</div>
           <div className={`kpi-value tabular-nums ${summary.xirr !== null ? pnlClass(summary.xirr) : "text-muted"}`}>
-            {summary.xirr !== null ? formatSignedPct(summary.xirr) : "—"}
+            {summary.xirr !== null ? <PercentValue value={summary.xirr} signed /> : "—"}
           </div>
         </div>
       </div>
@@ -116,7 +116,7 @@ export default function FamilyOverview() {
                       <Cell key={entry.asset_type} fill={ASSET_TYPE_MAP[entry.asset_type]?.color || "#64748B"} />
                     ))}
                   </Pie>
-                  <Tooltip formatter={(val) => formatINR(val)} />
+                  <Tooltip formatter={(val) => (amountsVisible ? formatINR(val) : MASKED_AMOUNT)} />
                 </PieChart>
               </ResponsiveContainer>
             </div>
@@ -133,8 +133,8 @@ export default function FamilyOverview() {
                 <BarChart data={member_breakdown}>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.16)" />
                   <XAxis dataKey="name" />
-                  <YAxis tickFormatter={(v) => `₹${Math.round(v / 1000)}k`} />
-                  <Tooltip formatter={(val) => formatINR(val)} />
+                  <YAxis tickFormatter={(v) => (amountsVisible ? `₹${Math.round(v / 1000)}k` : "₹ •••")} />
+                  <Tooltip formatter={(val) => (amountsVisible ? formatINR(val) : MASKED_AMOUNT)} />
                   <Bar dataKey="current_value" fill="#6366f1" radius={[8, 8, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
@@ -180,16 +180,16 @@ export default function FamilyOverview() {
                     </td>
                     <td>{m.relationship}</td>
                     <td className="text-right tabular-nums">
-                      {m.is_locked ? "—" : formatINR(m.total_invested)}
+                      {m.is_locked ? "—" : <Amount value={m.total_invested} />}
                     </td>
                     <td className="text-right tabular-nums" style={{ fontWeight: 700 }}>
-                      {m.is_locked ? "—" : formatINR(m.current_value)}
+                      {m.is_locked ? "—" : <Amount value={m.current_value} />}
                     </td>
                     <td className={`text-right tabular-nums ${m.is_locked ? "text-muted" : pnlClass(m.total_pnl)}`}>
-                      {m.is_locked ? "—" : formatSignedINR(m.total_pnl)}
+                      {m.is_locked ? "—" : <Amount value={m.total_pnl} signed />}
                     </td>
                     <td className="text-right tabular-nums">
-                      {m.is_locked || m.xirr === null ? "—" : formatSignedPct(m.xirr)}
+                      {m.is_locked || m.xirr === null ? "—" : <PercentValue value={m.xirr} signed />}
                     </td>
                     <td>
                       {m.is_locked ? (

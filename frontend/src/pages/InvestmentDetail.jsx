@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { AlertTriangle, ArrowLeft, Check, Edit2, Pause, Play, Plus, Trash2 } from "lucide-react";
 import { api } from "../api/client";
+import { Amount, Percent as PercentValue } from "../components/Amount";
 import { AssetAvatar, AssetTypeBadge } from "../components/AssetBadge";
 import ConfirmModal from "../components/ConfirmModal";
 import InvestmentModal from "../components/InvestmentModal";
@@ -12,11 +13,7 @@ import {
   TRANSACTION_TYPE_MAP,
   UNIT_BASED_TYPES,
   formatDate,
-  formatINR,
-  formatSignedINR,
-  formatSignedPct,
   formatTenureShort,
-  formatTrendPct,
   getInvestmentTenureParts,
   pnlClass,
 } from "../utils/format";
@@ -192,37 +189,39 @@ export default function InvestmentDetail() {
       <div className="kpi-grid">
         <div className="card">
           <div className="kpi-label">Total Invested</div>
-          <div className="kpi-value">{formatINR(m.total_invested)}</div>
-          <div className="kpi-sub">Returned: {formatINR(m.total_returned)}</div>
+          <div className="kpi-value"><Amount value={m.total_invested} /></div>
+          <div className="kpi-sub">Returned: <Amount value={m.total_returned} /></div>
         </div>
 
         <div className="card">
           <div className="kpi-label">Current Value</div>
-          <div className="kpi-value">{formatINR(m.current_value)}</div>
+          <div className="kpi-value"><Amount value={m.current_value} /></div>
           <div className="kpi-sub">
-            {isUnit
-              ? `${m.units_held} units @ avg ${formatINR(m.average_buy_price)}`
-              : inv.asset_type === "fd" && !inv.start_date && inv.current_value === null
-              ? "Add a start date to see accrued interest"
-              : `Cost basis: ${formatINR(m.cost_basis)}`}
+            {isUnit ? (
+              <>{m.units_held} units @ avg <Amount value={m.average_buy_price} /></>
+            ) : inv.asset_type === "fd" && !inv.start_date && inv.current_value === null ? (
+              "Add a start date to see accrued interest"
+            ) : (
+              <>Cost basis: <Amount value={m.cost_basis} /></>
+            )}
           </div>
         </div>
 
         <div className="card">
           <div className="kpi-label">Total P&amp;L</div>
           <div className={`kpi-value ${pnlClass(m.total_pnl)}`}>
-            {formatSignedINR(m.total_pnl)}
+            <Amount value={m.total_pnl} signed />
           </div>
           <div className="kpi-sub">
-            Realised {formatSignedINR(m.realised_pnl)} • Unrealised{" "}
-            {formatSignedINR(m.unrealised_pnl)}
+            Realised <Amount value={m.realised_pnl} signed /> • Unrealised{" "}
+            <Amount value={m.unrealised_pnl} signed />
           </div>
         </div>
 
         <div className="card">
           <div className="kpi-label">Return % / XIRR</div>
           <div className={`kpi-value ${pnlClass(m.return_pct)}`}>
-            {formatTrendPct(m.return_pct)}
+            <PercentValue value={m.return_pct} trend />
           </div>
           <div
             className="kpi-sub"
@@ -232,7 +231,15 @@ export default function InvestmentDetail() {
                 : undefined
             }
           >
-            XIRR: {m.xirr !== null ? `${m.xirr_is_approximate ? "~" : ""}${formatSignedPct(m.xirr)}` : "—"}
+            XIRR:{" "}
+            {m.xirr !== null ? (
+              <>
+                {m.xirr_is_approximate ? "~" : ""}
+                <PercentValue value={m.xirr} signed />
+              </>
+            ) : (
+              "—"
+            )}
             {m.xirr_is_approximate && (
               <span className="text-muted" style={{ display: "block", fontSize: "0.72rem" }}>
                 Approximate (no transaction history)
@@ -285,7 +292,7 @@ export default function InvestmentDetail() {
             {inv.sip_amount !== null && (
               <div>
                 <span className="text-muted">SIP Amount:</span>{" "}
-                <strong>{formatINR(inv.sip_amount)}</strong>
+                <strong><Amount value={inv.sip_amount} /></strong>
               </div>
             )}
             {inv.sip_status === "active" && m.next_sip_date && (
@@ -309,7 +316,7 @@ export default function InvestmentDetail() {
             {inv.principal_amount !== null && (
               <div>
                 <span className="text-muted">Principal:</span>{" "}
-                <strong>{formatINR(inv.principal_amount)}</strong>
+                <strong><Amount value={inv.principal_amount} /></strong>
               </div>
             )}
             {(() => {
@@ -341,7 +348,7 @@ export default function InvestmentDetail() {
             {m.fd_maturity_amount !== null && (
               <div>
                 <span className="text-muted">Maturity Amount:</span>{" "}
-                <strong>{formatINR(m.fd_maturity_amount)}</strong>{" "}
+                <strong><Amount value={m.fd_maturity_amount} /></strong>{" "}
                 {inv.maturity_amount_is_manual && (
                   <span className="badge badge-neutral" style={{ fontSize: "0.68rem" }}>
                     Manually set
@@ -352,7 +359,7 @@ export default function InvestmentDetail() {
             {m.fd_effective_yield !== null && (
               <div>
                 <span className="text-muted">Effective Yield:</span>{" "}
-                <strong>{m.fd_effective_yield}%</strong>
+                <strong><PercentValue value={m.fd_effective_yield} /></strong>
               </div>
             )}
             {inv.interest_rate !== null && (
@@ -382,7 +389,7 @@ export default function InvestmentDetail() {
             {inv.sum_assured !== null && (
               <div>
                 <span className="text-muted">Sum Assured:</span>{" "}
-                <strong>{formatINR(inv.sum_assured)}</strong>
+                <strong><Amount value={inv.sum_assured} /></strong>
               </div>
             )}
             {inv.premium_frequency && (
@@ -498,12 +505,12 @@ export default function InvestmentDetail() {
                         {tx.quantity !== null ? tx.quantity : "—"}
                       </td>
                       <td className="text-right">
-                        {tx.price !== null ? formatINR(tx.price) : "—"}
+                        <Amount value={tx.price} />
                       </td>
                       <td className="text-right" style={{ fontWeight: 600 }}>
-                        {formatINR(tx.amount)}
+                        <Amount value={tx.amount} />
                       </td>
-                      <td className="text-right">{formatINR(tx.fees)}</td>
+                      <td className="text-right"><Amount value={tx.fees} /></td>
                       <td className="text-muted">{tx.notes || "—"}</td>
                       <td className="text-right">
                         <button

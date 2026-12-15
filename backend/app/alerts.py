@@ -74,9 +74,9 @@ def compute_alerts(
         txs = _get(inv, "transactions", []) or []
         metrics = calculate_investment_metrics(inv, txs, as_of_date=ref_date)
 
-        # 1 & 2. Expired / Matured or Expiring Soon (any investment with maturity_date)
+        # 1 & 2. Expired / Matured or Expiring Soon (never for stocks & ETFs)
         maturity_date: Optional[date] = _get(inv, "maturity_date")
-        if maturity_date is not None:
+        if maturity_date is not None and asset_type != "stock_etf":
             days_diff = (maturity_date - ref_date).days
             if days_diff <= 0:
                 alert_type = "expired"

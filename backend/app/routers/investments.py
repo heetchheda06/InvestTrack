@@ -24,7 +24,12 @@ router = APIRouter(prefix="/api/investments", tags=["investments"])
 def _serialize_investment(inv) -> InvestmentResponse:
     metrics = calculate_investment_metrics(inv, inv.transactions)
     effective_status = getattr(inv, "status", "active") or "active"
-    if effective_status != "closed" and inv.maturity_date and inv.maturity_date <= date.today():
+    if inv.asset_type == "stock_etf":
+        if metrics.units_held <= 0 and (len(inv.transactions) > 0 or effective_status == "closed"):
+            effective_status = "closed"
+        else:
+            effective_status = "active"
+    elif effective_status != "closed" and inv.maturity_date and inv.maturity_date <= date.today():
         effective_status = "matured"
 
     t_years = getattr(inv, "tenure_years", None)
@@ -130,6 +135,8 @@ def create_investment(
 ):
     data = payload.model_dump()
     data["profile_id"] = profile.id
+    if data.get("asset_type") == "stock_etf":
+        data["maturity_date"] = None
     if data.get("asset_type") == "fd":
         if not data.get("fd_calc_method"):
             data["fd_calc_method"] = "bank_style"
@@ -216,6 +223,9 @@ def update_investment(
     new_start = updates.get("start_date", inv.start_date)
     new_maturity = updates.get("maturity_date", inv.maturity_date)
     new_type = updates.get("asset_type", inv.asset_type)
+    if new_type == "stock_etf":
+        updates["maturity_date"] = None
+        new_maturity = None
     if new_start and new_maturity:
         if new_type == "fd" and new_maturity <= new_start:
             raise HTTPException(
