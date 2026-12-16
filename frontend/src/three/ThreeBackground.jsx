@@ -3,9 +3,8 @@ import { Canvas, useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { useScene } from "../context/SceneContext";
 import AmbientField from "./AmbientField";
-import VaultScene from "./VaultScene";
 
-function CameraRig({ sceneMode, vaultStep }) {
+function CameraRig({ sceneMode }) {
   const mouse = useRef({ x: 0, y: 0 });
 
   useEffect(() => {
@@ -20,10 +19,7 @@ function CameraRig({ sceneMode, vaultStep }) {
   useFrame(({ camera }, delta) => {
     let targetZ = 9.0;
     let targetX = 0;
-    if (sceneMode === "login") {
-      targetZ = vaultStep === "unlocked" ? 4.5 : vaultStep === 3 ? 7.6 : 9.4;
-      targetX = -0.6;
-    } else if (sceneMode === "dashboard") {
+    if (sceneMode === "dashboard") {
       targetZ = 8.4;
       targetX = 0.2;
     } else if (sceneMode === "investments") {
@@ -51,8 +47,6 @@ export default function ThreeBackground() {
     webglSupported,
     tabHidden,
     sceneMode,
-    vaultStep,
-    pinLength,
   } = useScene();
 
   if (!webglSupported || effectsDisabled) {
@@ -69,15 +63,11 @@ export default function ThreeBackground() {
       >
         <ambientLight intensity={theme === "dark" ? 0.55 : 0.9} />
         <directionalLight position={[6, 8, 5]} intensity={1.15} color="#ffffff" />
-        <pointLight position={[-4, 2, 4]} intensity={1.6} color="#6366f1" />
-        <pointLight position={[5, -3, 2]} intensity={1.2} color="#22d3ee" />
+        <pointLight position={[-4, 2, 4]} intensity={1.5} color="#10b981" />
+        <pointLight position={[5, -3, 2]} intensity={1.1} color="#2dd4bf" />
 
-        <CameraRig sceneMode={sceneMode} vaultStep={vaultStep} />
+        <CameraRig sceneMode={sceneMode} />
         <AmbientField qualityTier={qualityTier} theme={theme} />
-
-        {sceneMode === "login" && (
-          <VaultScene vaultStep={vaultStep} pinLength={pinLength} theme={theme} />
-        )}
       </Canvas>
     </div>
   );

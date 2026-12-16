@@ -141,7 +141,7 @@ def _serialize_profile(prof, unlocked_ids: set[int], store) -> dict:
         "id": prof.id,
         "name": prof.name,
         "relationship": prof.relationship,
-        "avatar": prof.avatar or json.dumps({"color": "#6366f1", "emoji": "👤"}),
+        "avatar": prof.avatar or json.dumps({"color": "#10b981", "emoji": "👤"}),
         "dob": prof.dob.isoformat() if prof.dob else None,
         "notes": prof.notes,
         "is_default": bool(prof.is_default),

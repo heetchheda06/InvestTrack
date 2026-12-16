@@ -4,16 +4,16 @@ import { api, getActiveProfileId, setActiveProfileId } from "../api/client";
 const ProfileContext = createContext(null);
 
 export function parseProfileAvatar(raw) {
-  if (!raw) return { color: "#6366f1", emoji: "👤" };
+  if (!raw) return { color: "#10b981", emoji: "👤" };
   if (typeof raw === "object") return raw;
   try {
     const parsed = JSON.parse(raw);
     return {
-      color: parsed.color || "#6366f1",
+      color: parsed.color || "#10b981",
       emoji: parsed.emoji || "👤",
     };
   } catch {
-    return { color: "#6366f1", emoji: "👤" };
+    return { color: "#10b981", emoji: "👤" };
   }
 }
 

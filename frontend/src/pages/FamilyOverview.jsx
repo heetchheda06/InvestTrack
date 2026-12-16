@@ -135,7 +135,7 @@ export default function FamilyOverview() {
                   <XAxis dataKey="name" />
                   <YAxis tickFormatter={(v) => (amountsVisible ? `₹${Math.round(v / 1000)}k` : "₹ •••")} />
                   <Tooltip formatter={(val) => (amountsVisible ? formatINR(val) : MASKED_AMOUNT)} />
-                  <Bar dataKey="current_value" fill="#6366f1" radius={[8, 8, 0, 0]} />
+                  <Bar dataKey="current_value" fill="#10b981" radius={[8, 8, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>

@@ -19,12 +19,12 @@ const RELATIONSHIPS = [
 ];
 
 const AVATAR_COLORS = [
-  "#6366f1",
+  "#10b981",
   "#14b8a6",
   "#0ea5e9",
-  "#f43f5e",
+  "#f97316",
   "#f59e0b",
-  "#8b5cf6",
+  "#047857",
 ];
 
 const AVATAR_EMOJIS = ["👤", "👩", "👨", "👴", "👵", "👧", "👦", "🙂", "💼"];
@@ -46,7 +46,7 @@ export default function Profiles() {
   const [form, setForm] = useState({
     name: "",
     relationship: "Spouse",
-    color: "#14b8a6",
+    color: "#10b981",
     emoji: "👩",
     dob: "",
     notes: "",
@@ -75,7 +75,7 @@ export default function Profiles() {
     setForm({
       name: "",
       relationship: "Spouse",
-      color: "#14b8a6",
+      color: "#10b981",
       emoji: "🙂",
       dob: "",
       notes: "",

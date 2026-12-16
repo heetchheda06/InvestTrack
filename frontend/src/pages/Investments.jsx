@@ -22,7 +22,7 @@ import {
 } from "../utils/format";
 
 const TABS = [
-  { value: "", label: "All", color: "#6366F1", soft: "rgba(99, 102, 241, 0.12)" },
+  { value: "", label: "All", color: "#10B981", soft: "rgba(16, 185, 129, 0.12)" },
   ...ASSET_TYPES,
 ];
 

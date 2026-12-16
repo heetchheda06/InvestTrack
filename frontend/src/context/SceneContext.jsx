@@ -100,7 +100,7 @@ export function SceneProvider({ children }) {
           particleCount: kind === "milestone" ? 90 : 48,
           spread: kind === "milestone" ? 85 : 65,
           origin: { y: 0.65 },
-          colors: ["#6366F1", "#22D3EE", "#34D399", "#F59E0B", "#8B5CF6"],
+          colors: ["#10B981", "#34D399", "#14B8A6", "#F59E0B", "#0EA5E9"],
           disableForReducedMotion: true,
         });
       } catch {

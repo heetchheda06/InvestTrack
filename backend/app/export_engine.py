@@ -25,14 +25,14 @@ PCT_FORMAT = "0.00%"
 DATE_FORMAT = "DD-MMM-YYYY"
 
 CATEGORY_HEADER_COLORS = {
-    "summary": "4F46E5",
-    "all": "334155",
-    "stock_etf": "4F46E5",
-    "mutual_fund": "0D9488",
-    "fd": "0284C7",
-    "lic": "E11D48",
+    "summary": "047857",
+    "all": "047857",
+    "stock_etf": "047857",
+    "mutual_fund": "0284C7",
+    "fd": "D97706",
+    "lic": "EA580C",
     "other": "475569",
-    "transactions": "7C3AED",
+    "transactions": "065F46",
     "alerts": "D97706",
     "about": "1E293B",
 }

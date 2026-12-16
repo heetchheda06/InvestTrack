@@ -28,7 +28,7 @@ export default function LoginFlow({
   initialLockState = null,
   onAuthenticated,
 }) {
-  const { theme, toggleTheme, setVaultStep, setPinLength, celebrate } = useScene();
+  const { theme, toggleTheme, celebrate } = useScene();
 
   // step: 1 | 2 | 3 | "recovery_codes" | "forgot_password" | "forgot_pin" | "forgot_identity"
   const [view, setView] = useState(initialLockState ? 2 : 1);
@@ -41,12 +41,6 @@ export default function LoginFlow({
   useEffect(() => {
     setStep1Mode(needsSetup ? "signup" : "signin");
   }, [needsSetup]);
-
-  useEffect(() => {
-    if (view === 1 || view === 2 || view === 3) {
-      setVaultStep(view);
-    }
-  }, [view, setVaultStep]);
 
   const [error, setError] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
@@ -65,10 +59,6 @@ export default function LoginFlow({
   // Step 2 fields
   const [pin, setPin] = useState("");
   const [confirmPin, setConfirmPin] = useState("");
-
-  useEffect(() => {
-    setPinLength(pin.length);
-  }, [pin, setPinLength]);
 
   // Step 3 fields
   const [confirmPassword, setConfirmPassword] = useState("");

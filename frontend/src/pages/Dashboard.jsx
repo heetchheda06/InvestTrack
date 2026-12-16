@@ -535,7 +535,7 @@ export default function Dashboard() {
         <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
           <span
             className="badge"
-            style={{ background: "rgba(20, 184, 166, 0.14)", color: "#14B8A6" }}
+            style={{ background: "rgba(14, 165, 233, 0.14)", color: "#0EA5E9" }}
           >
             Mutual Funds
           </span>
@@ -564,14 +564,14 @@ export default function Dashboard() {
             marginBottom: "1.5rem",
             textDecoration: "none",
             color: "inherit",
-            borderLeft: "4px solid var(--asset-lic, #F43F5E)",
+            borderLeft: "4px solid var(--asset-lic, #F97316)",
           }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
               <span
                 className="badge"
-                style={{ background: "rgba(244, 63, 94, 0.14)", color: "#F43F5E" }}
+                style={{ background: "rgba(249, 115, 22, 0.14)", color: "#F97316" }}
               >
                 Insurance
               </span>
@@ -683,8 +683,8 @@ export default function Dashboard() {
                 <BarChart data={monthly_invested.slice(-12)}>
                   <defs>
                     <linearGradient id="investBarGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#22D3EE" stopOpacity={0.95} />
-                      <stop offset="100%" stopColor="#6366F1" stopOpacity={0.85} />
+                      <stop offset="0%" stopColor="#34D399" stopOpacity={0.95} />
+                      <stop offset="100%" stopColor="#047857" stopOpacity={0.85} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid
@@ -726,8 +726,8 @@ export default function Dashboard() {
               <AreaChart data={cumulativeSeries}>
                 <defs>
                   <linearGradient id="growthRibbonGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#8B5CF6" stopOpacity={0.45} />
-                    <stop offset="100%" stopColor="#6366F1" stopOpacity={0.02} />
+                    <stop offset="0%" stopColor="#10B981" stopOpacity={0.45} />
+                    <stop offset="100%" stopColor="#047857" stopOpacity={0.02} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid

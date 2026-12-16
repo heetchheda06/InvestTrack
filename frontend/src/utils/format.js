@@ -71,26 +71,26 @@ export const ASSET_TYPES = [
   {
     value: "stock_etf",
     label: "Stocks & ETFs",
-    color: "#6366F1",
-    soft: "rgba(99, 102, 241, 0.12)",
+    color: "#10B981",
+    soft: "rgba(16, 185, 129, 0.12)",
   },
   {
     value: "mutual_fund",
     label: "Mutual Funds",
-    color: "#14B8A6",
-    soft: "rgba(20, 184, 166, 0.12)",
-  },
-  {
-    value: "fd",
-    label: "Fixed Deposits",
     color: "#0EA5E9",
     soft: "rgba(14, 165, 233, 0.12)",
   },
   {
+    value: "fd",
+    label: "Fixed Deposits",
+    color: "#F59E0B",
+    soft: "rgba(245, 158, 11, 0.12)",
+  },
+  {
     value: "lic",
     label: "LIC / Insurance",
-    color: "#F43F5E",
-    soft: "rgba(244, 63, 94, 0.12)",
+    color: "#F97316",
+    soft: "rgba(249, 115, 22, 0.12)",
   },
   {
     value: "other",

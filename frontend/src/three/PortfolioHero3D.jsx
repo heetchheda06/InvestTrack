@@ -119,8 +119,8 @@ function CentralCore({ totalValue, returnPct, theme, amountsVisible, alsoHidePct
       <mesh ref={coreRef}>
         <icosahedronGeometry args={[1.05, 2]} />
         <meshStandardMaterial
-          color={theme === "dark" ? "#6366f1" : "#818cf8"}
-          emissive="#4f46e5"
+          color={theme === "dark" ? "#10b981" : "#34d399"}
+          emissive="#047857"
           emissiveIntensity={0.42}
           roughness={0.18}
           metalness={0.35}
@@ -130,11 +130,11 @@ function CentralCore({ totalValue, returnPct, theme, amountsVisible, alsoHidePct
       </mesh>
       <mesh rotation={[Math.PI / 2, 0, 0]}>
         <torusGeometry args={[2.55, 0.012, 8, 96]} />
-        <meshBasicMaterial color="#6366f1" transparent opacity={0.22} />
+        <meshBasicMaterial color="#10b981" transparent opacity={0.22} />
       </mesh>
       <mesh rotation={[Math.PI / 2.4, 0.25, 0]}>
         <torusGeometry args={[3.15, 0.012, 8, 96]} />
-        <meshBasicMaterial color="#22d3ee" transparent opacity={0.18} />
+        <meshBasicMaterial color="#2dd4bf" transparent opacity={0.18} />
       </mesh>
       <Html center style={{ pointerEvents: "none" }}>
         <div className="hero-core-label">
@@ -341,7 +341,7 @@ export default function PortfolioHero3D({
         >
           <ambientLight intensity={theme === "dark" ? 0.55 : 0.9} />
           <directionalLight position={[5, 6, 4]} intensity={1.25} />
-          <pointLight position={[-4, 2, 3]} intensity={1.1} color="#22d3ee" />
+          <pointLight position={[-4, 2, 3]} intensity={1.1} color="#2dd4bf" />
 
           <CentralCore
             totalValue={summary.current_value}

@@ -1728,8 +1728,8 @@ export default function InvestmentModal({
               className="alert-banner"
               style={{
                 margin: "0 1.25rem 0.75rem",
-                background: "rgba(99, 102, 241, 0.12)",
-                border: "1px solid rgba(99, 102, 241, 0.35)",
+                background: "var(--primary-soft)",
+                border: "1px solid rgba(16, 185, 129, 0.35)",
                 display: "flex",
                 flexWrap: "wrap",
                 alignItems: "center",

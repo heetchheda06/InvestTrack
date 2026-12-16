@@ -238,7 +238,7 @@ textarea {
 
 .btn-primary {
   background: var(--primary-gradient);
-  color: #fff;
+  color: var(--on-primary, #ffffff);
   box-shadow: var(--primary-glow);
 }
 
@@ -1111,37 +1111,17 @@ tr:last-child td {
 .auth-brand-panel {
   position: relative;
   overflow: hidden;
-  background: linear-gradient(145deg, rgba(49, 46, 129, 0.52) 0%, rgba(79, 70, 229, 0.35) 50%, rgba(124, 58, 237, 0.3) 100%);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: linear-gradient(150deg, #042f24 0%, #065f46 58%, #047857 100%);
   border-right: 1px solid var(--border);
-  color: #fff;
+  color: #ffffff;
   padding: 3rem;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
 }
 
-.auth-brand-panel::before {
-  content: "";
-  position: absolute;
-  width: 420px;
-  height: 420px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.16) 0%, transparent 70%);
-  top: -120px;
-  right: -120px;
-}
-
-.auth-brand-panel::after {
-  content: "";
-  position: absolute;
-  width: 340px;
-  height: 340px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(16, 185, 129, 0.22) 0%, transparent 70%);
-  bottom: -100px;
-  left: -80px;
+[data-theme="light"] .auth-brand-panel {
+  background: linear-gradient(150deg, #064e3b 0%, #047857 60%, #059669 100%);
 }
 
 .auth-brand-copy {
@@ -1783,7 +1763,7 @@ tr:last-child td {
 
 /* 3D Donut Center & Glow Panel */
 .donut-3d-wrap {
-  filter: drop-shadow(0 12px 22px rgba(99, 102, 241, 0.22));
+  filter: drop-shadow(0 12px 22px rgba(16, 185, 129, 0.2));
 }
 
 .donut-center-label {
@@ -1797,8 +1777,8 @@ tr:last-child td {
 }
 
 .glow-panel {
-  border-color: rgba(34, 211, 238, 0.22);
-  box-shadow: var(--shadow), 0 0 28px -10px rgba(34, 211, 238, 0.22);
+  border-color: rgba(45, 212, 191, 0.24);
+  box-shadow: var(--shadow), 0 0 28px -10px rgba(16, 185, 129, 0.22);
 }
 
 .list-item-gain:hover {

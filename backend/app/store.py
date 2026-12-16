@@ -233,7 +233,7 @@ class SQLStore:
             owner_user_id=user_id,
             name="Self",
             relationship="Self",
-            avatar=json.dumps({"color": "#6366f1", "emoji": "👤"}),
+            avatar=json.dumps({"color": "#10b981", "emoji": "👤"}),
             is_default=True,
         )
         self.db.add(prof)
@@ -1272,7 +1272,7 @@ class MongoStore:
             "owner_user_id": user_id,
             "name": "Self",
             "relationship": "Self",
-            "avatar": json.dumps({"color": "#6366f1", "emoji": "👤"}),
+            "avatar": json.dumps({"color": "#10b981", "emoji": "👤"}),
             "dob": None,
             "notes": None,
             "pin_hash": None,

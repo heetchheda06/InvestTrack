@@ -190,11 +190,13 @@ function AppShell() {
 
   return (
     <div className="app-root">
-      <ErrorBoundary fallback={null}>
-        <Suspense fallback={null}>
-          <ThreeBackground />
-        </Suspense>
-      </ErrorBoundary>
+      {authState.phase === "ready" && authState.authenticated && (
+        <ErrorBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <ThreeBackground />
+          </Suspense>
+        </ErrorBoundary>
+      )}
       <div className="film-grain" aria-hidden="true" />
 
       <div className="ui-layer">
@@ -232,17 +234,14 @@ function AppShell() {
             needsSetup={authState.needsSetup}
             initialLockState={authState.lockState}
             onAuthenticated={(user) => {
-              setVaultStep("unlocked");
-              setTimeout(() => {
-                setSceneMode("dashboard");
-                setAuthState({
-                  phase: "ready",
-                  authenticated: true,
-                  needsSetup: false,
-                  user,
-                  lockState: null,
-                });
-              }, 350);
+              setSceneMode("dashboard");
+              setAuthState({
+                phase: "ready",
+                authenticated: true,
+                needsSetup: false,
+                user,
+                lockState: null,
+              });
             }}
           />
         ) : (

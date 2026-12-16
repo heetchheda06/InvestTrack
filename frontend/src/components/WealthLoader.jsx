@@ -46,13 +46,13 @@ export default function WealthLoader({
             <svg viewBox="0 0 280 200" className="wealth-svg">
               <defs>
                 <linearGradient id="wlGradStatic" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#6366F1" />
-                  <stop offset="50%" stopColor="#22D3EE" />
+                  <stop offset="0%" stopColor="#047857" />
+                  <stop offset="50%" stopColor="#10B981" />
                   <stop offset="100%" stopColor="#34D399" />
                 </linearGradient>
               </defs>
-              <circle cx="88" cy="112" r="28" fill="rgba(99,102,241,0.16)" stroke="#6366F1" strokeWidth="2.5" />
-              <text x="88" y="121" textAnchor="middle" fill="#6366F1" fontSize="24" fontWeight="700">₹</text>
+              <circle cx="88" cy="112" r="28" fill="rgba(16,185,129,0.16)" stroke="#10B981" strokeWidth="2.5" />
+              <text x="88" y="121" textAnchor="middle" fill="#10B981" fontSize="24" fontWeight="700">₹</text>
               <path
                 d="M 124 142 L 160 116 L 190 126 L 236 68"
                 fill="none"
@@ -72,13 +72,13 @@ export default function WealthLoader({
             >
               <defs>
                 <linearGradient id="wlLineGrad" x1="0%" y1="100%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#6366F1" />
-                  <stop offset="55%" stopColor="#22D3EE" />
+                  <stop offset="0%" stopColor="#047857" />
+                  <stop offset="55%" stopColor="#10B981" />
                   <stop offset="100%" stopColor="#34D399" />
                 </linearGradient>
                 <linearGradient id="wlVaultGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-                  <stop offset="0%" stopColor="rgba(99,102,241,0.22)" />
-                  <stop offset="100%" stopColor="rgba(34,211,238,0.06)" />
+                  <stop offset="0%" stopColor="rgba(16,185,129,0.22)" />
+                  <stop offset="100%" stopColor="rgba(20,184,166,0.06)" />
                 </linearGradient>
                 <filter id="wlGlow" x="-30%" y="-30%" width="160%" height="160%">
                   <feGaussianBlur stdDeviation="3.5" result="blur" />
@@ -90,7 +90,7 @@ export default function WealthLoader({
               </defs>
 
               {/* Soft ambient halo */}
-              <ellipse cx="140" cy="168" rx="92" ry="12" fill="rgba(99,102,241,0.14)" />
+              <ellipse cx="140" cy="168" rx="92" ry="12" fill="rgba(16,185,129,0.14)" />
 
               {/* Glass Piggy-Bank / Vault Base */}
               <rect
@@ -100,15 +100,15 @@ export default function WealthLoader({
                 height="68"
                 rx="16"
                 fill="url(#wlVaultGrad)"
-                stroke="rgba(129,140,248,0.45)"
+                stroke="rgba(52,211,153,0.45)"
                 strokeWidth="1.75"
               />
               {/* Vault coin slot */}
-              <rect x="66" y="91" width="30" height="5" rx="2.5" fill="#22D3EE" opacity="0.8" />
+              <rect x="66" y="91" width="30" height="5" rx="2.5" fill="#2DD4BF" opacity="0.8" />
 
               {/* Dropping Glowing ₹ Coin */}
               <g className="wl-coin-drop" filter="url(#wlGlow)">
-                <circle cx="81" cy="46" r="16" fill="#6366F1" stroke="#22D3EE" strokeWidth="2" />
+                <circle cx="81" cy="46" r="16" fill="#047857" stroke="#34D399" strokeWidth="2" />
                 <text
                   x="81"
                   y="52"
@@ -123,9 +123,9 @@ export default function WealthLoader({
 
               {/* Stacked Coins inside Vault morphing into Rising Candlesticks */}
               <g className="wl-candles">
-                <rect x="134" y="132" width="12" height="30" rx="4" fill="#6366F1" className="wl-bar b1" />
-                <rect x="156" y="114" width="12" height="48" rx="4" fill="#8B5CF6" className="wl-bar b2" />
-                <rect x="178" y="98" width="12" height="64" rx="4" fill="#22D3EE" className="wl-bar b3" />
+                <rect x="134" y="132" width="12" height="30" rx="4" fill="#047857" className="wl-bar b1" />
+                <rect x="156" y="114" width="12" height="48" rx="4" fill="#10B981" className="wl-bar b2" />
+                <rect x="178" y="98" width="12" height="64" rx="4" fill="#14B8A6" className="wl-bar b3" />
                 <rect x="200" y="78" width="12" height="84" rx="4" fill="#34D399" className="wl-bar b4" />
               </g>
 
@@ -151,10 +151,10 @@ export default function WealthLoader({
               {/* Sparkle burst on completion */}
               <g className="wl-sparkle" transform="translate(238, 44)">
                 <circle r="10" fill="none" stroke="#34D399" strokeWidth="2" />
-                <line x1="-14" y1="0" x2="-8" y2="0" stroke="#22D3EE" strokeWidth="2" strokeLinecap="round" />
-                <line x1="8" y1="0" x2="14" y2="0" stroke="#22D3EE" strokeWidth="2" strokeLinecap="round" />
-                <line x1="0" y1="-14" x2="0" y2="-8" stroke="#22D3EE" strokeWidth="2" strokeLinecap="round" />
-                <line x1="0" y1="8" x2="0" y2="14" stroke="#22D3EE" strokeWidth="2" strokeLinecap="round" />
+                <line x1="-14" y1="0" x2="-8" y2="0" stroke="#2DD4BF" strokeWidth="2" strokeLinecap="round" />
+                <line x1="8" y1="0" x2="14" y2="0" stroke="#2DD4BF" strokeWidth="2" strokeLinecap="round" />
+                <line x1="0" y1="-14" x2="0" y2="-8" stroke="#2DD4BF" strokeWidth="2" strokeLinecap="round" />
+                <line x1="0" y1="8" x2="0" y2="14" stroke="#2DD4BF" strokeWidth="2" strokeLinecap="round" />
               </g>
             </svg>
           )}

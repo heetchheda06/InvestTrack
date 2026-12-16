@@ -47,8 +47,8 @@ export default function AmbientField({ qualityTier = "high", theme = "dark" }) {
     }
   });
 
-  const particleColor = theme === "dark" ? "#818cf8" : "#6366f1";
-  const ringColor = theme === "dark" ? "#22d3ee" : "#38bdf8";
+  const particleColor = theme === "dark" ? "#34d399" : "#10b981";
+  const ringColor = theme === "dark" ? "#2dd4bf" : "#14b8a6";
 
   return (
     <group>
@@ -78,8 +78,8 @@ export default function AmbientField({ qualityTier = "high", theme = "dark" }) {
         <mesh rotation={[-Math.PI / 4, -0.4, 0.3]} position={[2, -1, -2]}>
           <torusGeometry args={[3.4, 0.02, 12, 64]} />
           <meshStandardMaterial
-            color="#8b5cf6"
-            emissive="#8b5cf6"
+            color="#10b981"
+            emissive="#10b981"
             emissiveIntensity={0.35}
             transparent
             opacity={0.2}
