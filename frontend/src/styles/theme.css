@@ -1,33 +1,34 @@
 :root,
 [data-theme="dark"] {
-  /* Palette - Dark (Default) */
-  --bg: #06130e;
-  --bg-end: #0a1f16;
-  --bg-gradient: radial-gradient(circle at 18% 12%, rgba(16, 185, 129, 0.16), transparent 44%),
-    radial-gradient(circle at 82% 84%, rgba(45, 212, 191, 0.1), transparent 46%),
-    linear-gradient(160deg, #06130e 0%, #0a1f16 100%);
-  --surface: rgba(12, 31, 23, 0.84);
-  --surface-solid: #0c1f17;
-  --surface-elevated: #112a20;
-  --surface-alt: rgba(17, 42, 32, 0.78);
-  --surface-glass: rgba(12, 31, 23, 0.74);
-  --border: #1d3a2d;
-  --border-strong: #28523f;
-  --text: #e7f5ee;
-  --text-muted: #9bb5a8;
+  /* Palette - Dark (Default): Near-black neutral base with emerald accents */
+  --bg: #0a0f0d;
+  --bg-end: #0a0f0d;
+  --bg-gradient: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(16, 185, 129, 0.06), transparent 70%),
+    #0a0f0d;
+  --surface: #111916;
+  --surface-solid: #111916;
+  --surface-elevated: #17221d;
+  --surface-alt: #17221d;
+  --surface-glass: rgba(17, 25, 22, 0.88);
+  --input-bg: #0e1512;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #ecf3ef;
+  --text-muted: #a9bbb1;
+  --text-placeholder: #7f9288;
 
   /* Brand & Highlight */
   --primary: #10b981;
-  --primary-end: #34d399;
+  --primary-end: #10b981;
   --primary-hover: #34d399;
-  --on-primary: #04130c;
-  --primary-gradient: linear-gradient(135deg, #10b981 0%, #34d399 100%);
+  --on-primary: #03140d;
+  --primary-gradient: #10b981;
   --primary-soft: rgba(16, 185, 129, 0.14);
-  --primary-soft-text: #34d399;
-  --primary-glow: 0 8px 26px -4px rgba(16, 185, 129, 0.4);
+  --primary-soft-text: #6ee7b7;
+  --primary-glow: 0 4px 14px -2px rgba(16, 185, 129, 0.25);
   --accent: #34d399;
-  --highlight: #2dd4bf;
-  --highlight-soft: rgba(45, 212, 191, 0.14);
+  --highlight: #34d399;
+  --highlight-soft: rgba(52, 211, 153, 0.14);
 
   /* Semantic */
   --gain: #4ade80;
@@ -39,18 +40,18 @@
   --info: #38bdf8;
   --info-soft: rgba(56, 189, 248, 0.14);
 
-  /* Asset Accents */
-  --asset-stock: #10b981;
-  --asset-mf: #0ea5e9;
-  --asset-fd: #f59e0b;
-  --asset-lic: #f97316;
-  --asset-other: #64748b;
+  /* Asset Accents (brighter for dark mode) */
+  --asset-stock: #34d399;
+  --asset-mf: #38bdf8;
+  --asset-fd: #fbbf24;
+  --asset-lic: #fb923c;
+  --asset-other: #94a3b8;
 
   /* Depth & Glass */
-  --blur-glass: 18px;
-  --shadow: 0 2px 4px rgba(0, 0, 0, 0.35), 0 14px 36px -8px rgba(0, 0, 0, 0.55);
-  --shadow-hover: 0 8px 20px rgba(0, 0, 0, 0.45), 0 20px 44px -8px rgba(16, 185, 129, 0.22);
-  --inner-glow: inset 0 1px 0 rgba(231, 245, 238, 0.08);
+  --blur-glass: 14px;
+  --shadow: 0 2px 6px rgba(0, 0, 0, 0.35), 0 12px 28px -8px rgba(0, 0, 0, 0.45);
+  --shadow-hover: 0 6px 16px rgba(0, 0, 0, 0.45), 0 16px 34px -8px rgba(0, 0, 0, 0.55);
+  --inner-glow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --radius-sm: 10px;
   --radius: 16px;
   --radius-lg: 22px;
@@ -71,10 +72,19 @@
   --surface-elevated: #f8fdfa;
   --surface-alt: #f8fdfa;
   --surface-glass: rgba(255, 255, 255, 0.82);
+  --input-bg: #ffffff;
   --border: #d6e8dd;
   --border-strong: #b7d7c4;
   --text: #0f172a;
   --text-muted: #475569;
+  --text-placeholder: #94a3b8;
+
+  /* Asset Accents (Light) */
+  --asset-stock: #10b981;
+  --asset-mf: #0ea5e9;
+  --asset-fd: #f59e0b;
+  --asset-lic: #f97316;
+  --asset-other: #64748b;
 
   --primary: #047857;
   --primary-end: #10b981;

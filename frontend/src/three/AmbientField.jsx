@@ -4,9 +4,8 @@ import * as THREE from "three";
 
 export default function AmbientField({ qualityTier = "high", theme = "dark" }) {
   const meshRef = useRef();
-  const ringsRef = useRef();
 
-  const count = qualityTier === "high" ? 200 : qualityTier === "medium" ? 120 : 50;
+  const count = qualityTier === "high" ? 90 : qualityTier === "medium" ? 55 : 25;
 
   const particles = useMemo(() => {
     const arr = [];
@@ -16,7 +15,7 @@ export default function AmbientField({ qualityTier = "high", theme = "dark" }) {
         y: (Math.random() - 0.5) * 16,
         z: (Math.random() - 0.5) * 14 - 3,
         speed: 0.12 + Math.random() * 0.25,
-        scale: 0.03 + Math.random() * 0.06,
+        scale: 0.02 + Math.random() * 0.035,
         phase: Math.random() * Math.PI * 2,
       });
     }
@@ -25,7 +24,7 @@ export default function AmbientField({ qualityTier = "high", theme = "dark" }) {
 
   const dummy = useMemo(() => new THREE.Object3D(), []);
 
-  useFrame(({ clock }, delta) => {
+  useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
     if (meshRef.current) {
       for (let i = 0; i < count; i++) {
@@ -40,15 +39,9 @@ export default function AmbientField({ qualityTier = "high", theme = "dark" }) {
       }
       meshRef.current.instanceMatrix.needsUpdate = true;
     }
-
-    if (ringsRef.current) {
-      ringsRef.current.rotation.y += delta * 0.05;
-      ringsRef.current.rotation.x = Math.sin(t * 0.2) * 0.12;
-    }
   });
 
   const particleColor = theme === "dark" ? "#34d399" : "#10b981";
-  const ringColor = theme === "dark" ? "#2dd4bf" : "#14b8a6";
 
   return (
     <group>
@@ -57,35 +50,12 @@ export default function AmbientField({ qualityTier = "high", theme = "dark" }) {
         <meshStandardMaterial
           color={particleColor}
           emissive={particleColor}
-          emissiveIntensity={theme === "dark" ? 0.55 : 0.25}
+          emissiveIntensity={theme === "dark" ? 0.3 : 0.2}
           transparent
-          opacity={theme === "dark" ? 0.65 : 0.42}
-          roughness={0.3}
+          opacity={theme === "dark" ? 0.3 : 0.35}
+          roughness={0.4}
         />
       </instancedMesh>
-
-      <group ref={ringsRef} position={[0, 0, -5]}>
-        <mesh rotation={[Math.PI / 3, 0.2, 0]}>
-          <torusGeometry args={[5.5, 0.025, 12, 80]} />
-          <meshStandardMaterial
-            color={ringColor}
-            emissive={ringColor}
-            emissiveIntensity={0.4}
-            transparent
-            opacity={0.22}
-          />
-        </mesh>
-        <mesh rotation={[-Math.PI / 4, -0.4, 0.3]} position={[2, -1, -2]}>
-          <torusGeometry args={[3.4, 0.02, 12, 64]} />
-          <meshStandardMaterial
-            color="#10b981"
-            emissive="#10b981"
-            emissiveIntensity={0.35}
-            transparent
-            opacity={0.2}
-          />
-        </mesh>
-      </group>
     </group>
   );
 }

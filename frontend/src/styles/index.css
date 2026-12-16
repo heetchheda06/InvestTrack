@@ -85,8 +85,8 @@ textarea {
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
-  padding: 0 1.15rem;
-  height: 68px;
+  padding: 0.5rem 1.15rem;
+  min-height: 68px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -108,7 +108,7 @@ textarea {
   height: 34px;
   border-radius: 10px;
   background: var(--primary-gradient);
-  color: #fff;
+  color: var(--on-primary, #fff);
   display: grid;
   place-items: center;
   box-shadow: var(--primary-glow);
@@ -150,7 +150,7 @@ textarea {
 
 .nav-link.active {
   background: var(--primary-gradient);
-  color: #fff;
+  color: var(--on-primary, #fff);
   font-weight: 600;
   box-shadow: var(--primary-glow);
 }
@@ -166,19 +166,19 @@ textarea {
   width: min(100% - 32px, 1280px);
   max-width: 1280px;
   margin: 0 auto;
-  padding: 16px 0 4rem;
+  padding: 24px 0 4rem;
   overflow-x: clip;
 }
 
 @media (min-width: 640px) {
   .main-content {
-    padding: 24px 0 4rem;
+    padding: 32px 0 4rem;
   }
 }
 
 @media (min-width: 1024px) {
   .main-content {
-    padding: 32px 0 4rem;
+    padding: 36px 0 4rem;
   }
 }
 
@@ -227,7 +227,7 @@ textarea {
 }
 
 .btn:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--accent, var(--primary));
   outline-offset: 2px;
 }
 
@@ -297,6 +297,7 @@ textarea {
 
 .card-interactive:hover {
   transform: translateY(-2px);
+  background: var(--surface-elevated, var(--surface-alt));
   box-shadow: var(--shadow-hover);
 }
 
@@ -337,7 +338,7 @@ textarea {
   display: grid;
   place-items: center;
   background: var(--primary-soft);
-  color: var(--primary);
+  color: var(--primary-soft-text, var(--primary));
 }
 
 .kpi-label {
@@ -501,7 +502,8 @@ tr:last-child td {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  background: var(--surface);
+  background: var(--input-bg, var(--surface));
+  color: var(--text);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   padding: 0.62rem 0.85rem;
@@ -510,11 +512,16 @@ tr:last-child td {
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--text-placeholder, var(--text-muted));
+}
+
 .input:focus,
 .select:focus,
 .textarea:focus {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px var(--primary-soft);
+  border-color: var(--accent, var(--primary));
+  box-shadow: 0 0 0 2px var(--accent, var(--primary));
 }
 
 .form-grid {
@@ -887,7 +894,7 @@ tr:last-child td {
 
 .asset-tab.active .asset-tab-count {
   background: var(--tab-accent, var(--primary));
-  color: #fff;
+  color: var(--on-primary, #fff);
 }
 
 .tab-summary-strip {
@@ -1530,6 +1537,7 @@ tr:last-child td {
   .card:hover,
   .kpi-card:hover {
     transform: translateY(-2px);
+    background: var(--surface-elevated, var(--surface));
   }
 }
 
@@ -1601,7 +1609,7 @@ tr:last-child td {
     display: grid;
     place-items: center;
     background: var(--primary-gradient);
-    color: #fff;
+    color: var(--on-primary, #fff);
     border: none;
     box-shadow: var(--primary-glow), 0 8px 20px rgba(0, 0, 0, 0.25);
     cursor: pointer;
@@ -1912,7 +1920,7 @@ tr:last-child td {
   height: 52px;
   border-radius: 16px;
   background: var(--primary-gradient);
-  color: #fff;
+  color: var(--on-primary, #fff);
   display: grid;
   place-items: center;
   box-shadow: var(--primary-glow);
@@ -2347,7 +2355,7 @@ tr:last-child td {
   display: grid;
   place-items: center;
   background: var(--primary-gradient);
-  color: #fff;
+  color: var(--on-primary, #fff);
   font-size: 0.72rem;
   font-weight: 700;
 }
@@ -2415,6 +2423,7 @@ tr:last-child td {
   display: inline-block;
   min-width: 7.5ch;
   letter-spacing: 0.04em;
+  color: var(--text-muted);
   user-select: none;
   -webkit-user-select: none;
 }
