@@ -23,7 +23,7 @@ import {
 import { api } from "../api/client";
 import { parseProfileAvatar, useProfiles } from "../context/ProfileContext";
 import { useScene } from "../context/SceneContext";
-import { Amount, PrivacyEyeButton } from "./Amount";
+import { Amount } from "./Amount";
 import AlertsPanel from "./AlertsPanel";
 
 export default function Layout({ children, user, onLock, onLogout }) {
@@ -293,8 +293,6 @@ export default function Layout({ children, user, onLock, onLogout }) {
           >
             <HardDriveDownload size={16} />
           </button>
-
-          <PrivacyEyeButton />
 
           <button
             className={`btn btn-ghost bell-btn ${

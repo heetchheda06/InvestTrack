@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { AlertTriangle, ArrowLeft, Check, Edit2, Pause, Play, Plus, Trash2 } from "lucide-react";
 import { api } from "../api/client";
-import { Amount, Percent as PercentValue } from "../components/Amount";
+import { Amount, Percent as PercentValue, PrivacyEyeButton } from "../components/Amount";
 import { AssetAvatar, AssetTypeBadge } from "../components/AssetBadge";
 import ConfirmModal from "../components/ConfirmModal";
 import InvestmentModal from "../components/InvestmentModal";
@@ -172,7 +172,8 @@ export default function InvestmentDetail() {
           </div>
         </div>
 
-        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+          <PrivacyEyeButton />
           {inv.asset_type === "mutual_fund" && (inv.sip_status === "active" || inv.sip_status === "stopped") && (
             <button className="btn btn-secondary" onClick={handleToggleSip}>
               {inv.sip_status === "active" ? <Pause size={15} /> : <Play size={15} />}

@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import { api, getCachedSnapshot } from "../api/client";
 import AlertsPanel from "../components/AlertsPanel";
-import { Amount, Percent as PercentValue, PrivacyEyeButton } from "../components/Amount";
+import { Amount, FloatingPrivacyEyeButton, Percent as PercentValue, PrivacyEyeButton } from "../components/Amount";
 import AnimatedNumber from "../components/AnimatedNumber";
 import { AssetAvatar } from "../components/AssetBadge";
 import ErrorBoundary from "../components/ErrorBoundary";
@@ -144,6 +144,7 @@ export default function Dashboard() {
   const [premScope, setPremScope] = useState("profile");
   const [premCalendar, setPremCalendar] = useState(initialDash?.premium_calendar || null);
   const rootRef = useRef(null);
+  const summaryHeaderRef = useRef(null);
 
   const loadSummary = async (scopeOverride = premScope) => {
     const cached = getCachedSnapshot(`/dashboard?premium_scope=${encodeURIComponent(scopeOverride)}`);
@@ -416,10 +417,14 @@ export default function Dashboard() {
       </div>
 
       {/* Summary KPIs with Group Header & Tilt-on-Hover */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.6rem" }}>
+      <div
+        ref={summaryHeaderRef}
+        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap", marginBottom: "0.65rem" }}
+      >
         <span className="kpi-label" style={{ margin: 0 }}>Portfolio Summary</span>
-        <PrivacyEyeButton showLabel />
+        <PrivacyEyeButton />
       </div>
+      <FloatingPrivacyEyeButton targetRef={summaryHeaderRef} />
       <div className="kpi-grid">
         <TiltCard className="kpi-card">
           <div className="kpi-card-head">

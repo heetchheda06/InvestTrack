@@ -14,7 +14,7 @@ import {
 } from "recharts";
 import { Bell, Lock, Users } from "lucide-react";
 import { api } from "../api/client";
-import { Amount, MASKED_AMOUNT, Percent as PercentValue } from "../components/Amount";
+import { Amount, MASKED_AMOUNT, Percent as PercentValue, PrivacyEyeButton } from "../components/Amount";
 import { DashboardSkeleton } from "../components/Skeleton";
 import { usePrivacy } from "../context/PrivacyContext";
 import { parseProfileAvatar, useProfiles } from "../context/ProfileContext";
@@ -67,9 +67,12 @@ export default function FamilyOverview() {
             Combined read-only portfolio across unlocked family profiles
           </p>
         </div>
-        <Link to="/profiles" className="btn btn-secondary">
-          Manage Profiles
-        </Link>
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+          <PrivacyEyeButton />
+          <Link to="/profiles" className="btn btn-secondary">
+            Manage Profiles
+          </Link>
+        </div>
       </div>
 
       {/* Combined KPIs */}

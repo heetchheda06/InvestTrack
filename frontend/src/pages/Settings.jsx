@@ -992,7 +992,7 @@ export default function Settings({ user, onUserUpdated }) {
                   <Eye size={16} className="text-muted" />
                 </div>
                 <p className="text-muted" style={{ fontSize: "0.85rem", marginBottom: "1rem" }}>
-                  Money amounts stay hidden behind •••••• by default until you tap the eye button.
+                  Money amounts stay hidden behind •••••• by default. Use the eye button in the summary card at the top of each page.
                 </p>
                 <div style={{ display: "grid", gap: "1rem" }}>
                   <div className="form-group">
@@ -1339,7 +1339,7 @@ export default function Settings({ user, onUserUpdated }) {
                     One calm place for every rupee you invest — stocks, mutual funds, fixed deposits, and insurance policies.
                   </p>
                   <ul className="text-muted" style={{ fontSize: "0.84rem", paddingLeft: "1.1rem", display: "grid", gap: "0.35rem" }}>
-                    <li>Tap the eye icon in the top bar anytime to show or hide all money amounts.</li>
+                    <li>Use the Show/Hide amounts eye button in the summary card at the top of each page anytime to show or hide all money amounts.</li>
                     <li>Use Smart Import to upload broker statements, FD receipts, or LIC premium charts.</li>
                     <li>Insurance policies automatically calculate premiums paid so far from your schedule.</li>
                   </ul>

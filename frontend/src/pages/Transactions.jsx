@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeftRight, Download, Edit2, Plus, Search, Trash2, Upload } from "lucide-react";
 import { api } from "../api/client";
-import { Amount } from "../components/Amount";
+import { Amount, PrivacyEyeButton } from "../components/Amount";
 import { AssetAvatar } from "../components/AssetBadge";
 import ConfirmModal from "../components/ConfirmModal";
 import { TableSkeleton } from "../components/Skeleton";
@@ -110,7 +110,8 @@ export default function Transactions() {
             Complete ledger across all investments ({transactions.length})
           </p>
         </div>
-        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+          <PrivacyEyeButton />
           <button className="btn btn-secondary" onClick={handleExportCsv}>
             <Download size={15} /> Export CSV
           </button>

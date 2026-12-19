@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Download, Edit2, IndianRupee, Pause, Play, Plus, Search, Sparkles, Tag, Trash2, TrendingDown, TrendingUp, Wallet, X } from "lucide-react";
 import { api, getCachedSnapshot } from "../api/client";
-import { Amount, Percent as PercentValue } from "../components/Amount";
+import { Amount, FloatingPrivacyEyeButton, Percent as PercentValue, PrivacyEyeButton } from "../components/Amount";
 import { AssetAvatar, AssetIcon, AssetTypeBadge } from "../components/AssetBadge";
 import ConfirmModal from "../components/ConfirmModal";
 import ExportAllModal from "../components/ExportAllModal";
@@ -70,6 +70,7 @@ export default function Investments() {
   const [quickAmountSaving, setQuickAmountSaving] = useState(false);
 
   const tabRefs = useRef([]);
+  const summaryStripRef = useRef(null);
 
   const selectTab = (value) => {
     const next = new URLSearchParams(searchParams);
@@ -322,6 +323,7 @@ export default function Investments() {
       {/* Summary Strip tinted with active tab accent */}
       {tabSummary && items.length > 0 && (
         <div
+          ref={summaryStripRef}
           className="tab-summary-strip"
           style={{
             "--strip-accent": activeTabObj.color,
@@ -329,6 +331,9 @@ export default function Investments() {
           }}
           aria-label="Active tab summary"
         >
+          <div className="tab-summary-eye-slot">
+            <PrivacyEyeButton />
+          </div>
           {isLicTab ? (
             <>
               <div className="tab-summary-item">
@@ -411,6 +416,7 @@ export default function Investments() {
           )}
         </div>
       )}
+      <FloatingPrivacyEyeButton targetRef={summaryStripRef} />
 
       <div
         id="investments-tabpanel"

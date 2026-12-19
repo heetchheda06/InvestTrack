@@ -898,6 +898,7 @@ tr:last-child td {
 }
 
 .tab-summary-strip {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.85rem;
@@ -909,6 +910,13 @@ tr:last-child td {
   margin-bottom: 1.15rem;
   box-shadow: var(--shadow);
   font-variant-numeric: tabular-nums;
+}
+
+.tab-summary-eye-slot {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: -0.25rem;
 }
 
 .tab-summary-item {
@@ -2453,7 +2461,74 @@ tr:last-child td {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.35rem;
+  gap: 0.4rem;
+}
+
+.privacy-eye-pill {
+  min-height: 40px;
+  padding: 0.4rem 0.9rem;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary);
+  color: var(--primary-soft-text, var(--primary));
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.15s ease;
+}
+
+.privacy-eye-pill:hover {
+  background: var(--primary-soft);
+  border-color: var(--accent, var(--primary));
+  transform: translateY(-1px);
+}
+
+.privacy-eye-pill:focus-visible {
+  outline: 2px solid var(--accent, var(--primary));
+  outline-offset: 2px;
+}
+
+@media (max-width: 639px) {
+  .privacy-eye-pill {
+    min-height: 44px;
+    padding: 0.45rem 0.85rem;
+  }
+}
+
+@media (max-width: 359px) {
+  .privacy-eye-pill {
+    padding: 0.45rem;
+  }
+
+  .privacy-eye-label {
+    display: none;
+  }
+}
+
+.privacy-floating-eye {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .privacy-floating-eye {
+    position: fixed;
+    right: 16px;
+    bottom: calc(136px + env(safe-area-inset-bottom));
+    z-index: 37;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--surface-glass);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--primary);
+    color: var(--primary-soft-text, var(--primary));
+    box-shadow: var(--shadow);
+    cursor: pointer;
+  }
 }
 
 @media print {

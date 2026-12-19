@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { usePrivacy } from "../context/PrivacyContext";
 import {
@@ -82,21 +83,56 @@ export function Percent({
   return <span className={`tabular-nums ${className}`.trim()}>{formatted}</span>;
 }
 
-export function PrivacyEyeButton({ className = "", showLabel = false }) {
+export function PrivacyEyeButton({ className = "", showLabel = true }) {
   const { amountsVisible, toggleAmounts } = usePrivacy();
   const label = amountsVisible ? "Hide amounts" : "Show amounts";
 
   return (
     <button
       type="button"
-      className={`btn btn-ghost btn-sm privacy-eye-btn ${className}`.trim()}
+      className={`privacy-eye-btn privacy-eye-pill ${className}`.trim()}
       onClick={toggleAmounts}
       aria-label={label}
       aria-pressed={amountsVisible}
       title={label}
     >
-      {amountsVisible ? <Eye size={17} /> : <EyeOff size={17} />}
-      {showLabel && <span>{label}</span>}
+      {amountsVisible ? <Eye size={16} aria-hidden="true" /> : <EyeOff size={16} aria-hidden="true" />}
+      {showLabel && <span className="privacy-eye-label">{label}</span>}
+    </button>
+  );
+}
+
+export function FloatingPrivacyEyeButton({ targetRef }) {
+  const { amountsVisible, toggleAmounts } = usePrivacy();
+  const [stripOutOfView, setStripOutOfView] = useState(false);
+
+  useEffect(() => {
+    const el = targetRef?.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setStripOutOfView(false);
+      return;
+    }
+    const obs = new IntersectionObserver(
+      ([entry]) => setStripOutOfView(!entry.isIntersecting),
+      { threshold: 0.05 }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [targetRef]);
+
+  if (!stripOutOfView) return null;
+  const label = amountsVisible ? "Hide amounts" : "Show amounts";
+
+  return (
+    <button
+      type="button"
+      className="privacy-floating-eye"
+      onClick={toggleAmounts}
+      aria-label={label}
+      aria-pressed={amountsVisible}
+      title={label}
+    >
+      {amountsVisible ? <Eye size={18} aria-hidden="true" /> : <EyeOff size={18} aria-hidden="true" />}
     </button>
   );
 }
