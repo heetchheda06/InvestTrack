@@ -3,6 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from ..cache import response_cache
 from ..calculations import UNIT_BASED_ASSET_TYPES, calculate_investment_metrics
 from ..schemas import (
     AssetType,
@@ -97,6 +98,9 @@ def create_transaction(
             "profile_id": profile.id,
         }
     )
+    if payload.type in ("premium", "maturity"):
+        store.clear_alert_state(payload.investment_id, profile_id=profile.id)
+    response_cache.invalidate_profile(profile.id)
     return _serialize_transaction(tx)
 
 
@@ -147,6 +151,7 @@ def update_transaction(
             )
 
     updated = store.update_transaction(transaction_id, updates, profile_id=profile.id)
+    response_cache.invalidate_profile(profile.id)
     return _serialize_transaction(updated)
 
 
@@ -158,4 +163,5 @@ def delete_transaction(
 ):
     if not store.delete_transaction(transaction_id, profile_id=profile.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found.")
+    response_cache.invalidate_profile(profile.id)
     return None

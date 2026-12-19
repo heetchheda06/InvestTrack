@@ -4,9 +4,11 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from ..cache import response_cache
 from ..calculations import (
     calculate_fd_maturity,
     calculate_investment_metrics,
+    calculate_portfolio_summary,
     compute_insurance_schedule,
     diff_tenure,
 )
@@ -21,7 +23,7 @@ from ..schemas import (
     SipStatusUpdate,
     TransactionResponse,
 )
-from ..security import get_active_profile
+from ..security import get_active_profile, get_current_user
 from ..store import get_store
 
 router = APIRouter(prefix="/api/investments", tags=["investments"])
@@ -138,6 +140,62 @@ def list_investments(
     return items
 
 
+@router.get("/overview")
+def get_investments_overview(
+    asset_type: Optional[AssetType] = None,
+    search: Optional[str] = None,
+    sort_by: str = Query(default="current_value"),
+    sort_dir: str = Query(default="desc"),
+    user=Depends(get_current_user),
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
+    """Combined endpoint for Investments page: returns sorted items + tab summary in one call."""
+    include_ins = bool(getattr(user, "include_insurance_in_invested", False))
+    cache_key = (
+        user.id,
+        profile.id,
+        "investments_overview",
+        asset_type or "",
+        search or "",
+        sort_by,
+        sort_dir,
+        include_ins,
+    )
+    cached = response_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    raw_items = store.list_investments(
+        asset_type=asset_type, search=search, profile_id=profile.id
+    )
+    items = [_serialize_investment(inv) for inv in raw_items]
+    reverse = sort_dir.lower() != "asc"
+    sort_key_map = {
+        "name": lambda x: x.name.lower(),
+        "asset_type": lambda x: x.asset_type,
+        "total_invested": lambda x: x.metrics.total_invested,
+        "current_value": lambda x: x.metrics.current_value if x.metrics.current_value is not None else float("-inf"),
+        "total_pnl": lambda x: x.metrics.total_pnl if x.metrics.total_pnl is not None else float("-inf"),
+        "return_pct": lambda x: x.metrics.return_pct if x.metrics.return_pct is not None else float("-inf"),
+        "created_at": lambda x: x.created_at,
+    }
+    key_fn = sort_key_map.get(sort_by)
+    if key_fn is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid sort_by '{sort_by}'. Allowed: {', '.join(sort_key_map.keys())}",
+        )
+    items.sort(key=key_fn, reverse=reverse)
+    summary = calculate_portfolio_summary(raw_items, include_insurance_in_invested=include_ins)
+    payload = {
+        "items": [it.model_dump() for it in items],
+        "summary": summary["summary"],
+    }
+    response_cache.set(cache_key, payload)
+    return payload
+
+
 @router.post("", response_model=InvestmentResponse, status_code=status.HTTP_201_CREATED)
 def create_investment(
     payload: InvestmentCreate,
@@ -185,6 +243,7 @@ def create_investment(
         if not data.get("maturity_amount_is_manual") and calc_mat is not None:
             data["maturity_amount"] = calc_mat
     inv = store.create_investment(data)
+    response_cache.invalidate_profile(profile.id)
     return _serialize_investment(inv)
 
 
@@ -280,6 +339,9 @@ def update_investment(
             updates["maturity_amount"] = calc_mat
 
     updated = store.update_investment(investment_id, updates, profile_id=profile.id)
+    if "maturity_date" in updates or "sip_end_date" in updates or "premium_frequency" in updates:
+        store.clear_alert_state(investment_id, profile_id=profile.id)
+    response_cache.invalidate_profile(profile.id)
     return _serialize_investment(updated)
 
 
@@ -313,6 +375,9 @@ def update_sip_status(
                 detail="SIP amount > 0 is required to resume an active SIP.",
             )
     updated = store.update_investment(investment_id, updates, profile_id=profile.id)
+    if "maturity_date" in updates or "sip_end_date" in updates or "premium_frequency" in updates:
+        store.clear_alert_state(investment_id, profile_id=profile.id)
+    response_cache.invalidate_profile(profile.id)
     return _serialize_investment(updated)
 
 
@@ -363,6 +428,8 @@ def mark_premium_paid(
             "notes": "Premium marked paid",
         }
     )
+    store.clear_alert_state(inv.id, alert_type="lic_premium_due", profile_id=profile.id)
+    response_cache.invalidate_profile(profile.id)
     refreshed = store.get_investment(investment_id, profile_id=profile.id)
     return _serialize_investment(refreshed)
 
@@ -427,6 +494,7 @@ def adjust_insurance_premium_schedule(
 
     if updates:
         store.update_investment(investment_id, updates)
+        response_cache.invalidate_profile(profile.id)
     return get_investment(investment_id, profile=profile, store=store)
 
 
@@ -438,4 +506,5 @@ def delete_investment(
 ):
     if not store.delete_investment(investment_id, profile_id=profile.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investment not found.")
+    response_cache.invalidate_profile(profile.id)
     return None

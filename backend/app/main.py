@@ -13,6 +13,7 @@ load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -157,6 +158,33 @@ def _ensure_sqlite_columns():
                 conn.execute(text("ALTER TABLE users ADD COLUMN also_hide_percentages BOOLEAN NOT NULL DEFAULT 0"))
             if "include_insurance_in_invested" not in user_cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN include_insurance_in_invested BOOLEAN NOT NULL DEFAULT 0"))
+            if "reminder_start_days" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN reminder_start_days INTEGER NOT NULL DEFAULT 10"))
+            if "reminder_repeat_days" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN reminder_repeat_days INTEGER NOT NULL DEFAULT 2"))
+            if "reminder_lic_enabled" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN reminder_lic_enabled BOOLEAN NOT NULL DEFAULT 1"))
+            if "reminder_fd_enabled" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN reminder_fd_enabled BOOLEAN NOT NULL DEFAULT 1"))
+            if "reminder_other_enabled" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN reminder_other_enabled BOOLEAN NOT NULL DEFAULT 1"))
+            if "reminder_sip_enabled" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN reminder_sip_enabled BOOLEAN NOT NULL DEFAULT 1"))
+            if "reminder_email_enabled" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN reminder_email_enabled BOOLEAN NOT NULL DEFAULT 0"))
+            if "reminder_email_time" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN reminder_email_time VARCHAR(10) NOT NULL DEFAULT '09:00'"))
+            if "reminder_last_email_date" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN reminder_last_email_date DATE"))
+
+        alert_cols = {
+            row[1] for row in conn.execute(text("PRAGMA table_info(alert_states)")).fetchall()
+        }
+        if alert_cols:
+            if "target_date" not in alert_cols:
+                conn.execute(text("ALTER TABLE alert_states ADD COLUMN target_date DATE"))
+            if "last_emailed_date" not in alert_cols:
+                conn.execute(text("ALTER TABLE alert_states ADD COLUMN last_emailed_date DATE"))
 
         audit_cols = {
             row[1] for row in conn.execute(text("PRAGMA table_info(audit_logs)")).fetchall()
@@ -170,6 +198,7 @@ def _ensure_sqlite_columns():
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    _boot_started = time.perf_counter()
     def _handle_sigterm(signum, _frame):
         logger.info("Received signal %s; shutting down gracefully...", signum)
 
@@ -206,7 +235,8 @@ async def lifespan(_app: FastAPI):
         mst.migrate_removed_asset_types()
         mst.migrate_family_profiles()
 
-    logger.info("InvestTrack startup complete (RSS ~%.2f MB)", _get_memory_mb())
+    startup_ms = round((time.perf_counter() - _boot_started) * 1000.0, 2)
+    logger.info("InvestTrack startup complete in %.2f ms (RSS ~%.2f MB)", startup_ms, _get_memory_mb())
     _recommended_env = (
         ("TURNSTILE_SECRET_KEY", os.getenv("TURNSTILE_SECRET_KEY")),
         ("SMTP_HOST", os.getenv("SMTP_HOST")),
@@ -316,10 +346,23 @@ async def add_security_headers(request: Request, call_next):
             except Exception:
                 pass
 
+    started = time.perf_counter()
     try:
         response = await call_next(request)
     except Exception as exc:
         response = _internal_error_response(request, exc, request_id=request_id)
+
+    duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
+    response.headers["X-Response-Time-Ms"] = str(duration_ms)
+    if duration_ms > 300.0:
+        logger.warning(
+            "Slow request: %s %s -> %s (%.2f ms) [req=%s]",
+            request.method,
+            request.url.path,
+            getattr(response, "status_code", "?"),
+            duration_ms,
+            request_id,
+        )
 
     response.headers["X-Request-Id"] = request_id
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -347,6 +390,8 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
+app.add_middleware(GZipMiddleware, minimum_size=500)
+
 # Added after security headers middleware so CORSMiddleware is outermost (wraps 500s too)
 app.add_middleware(
     CORSMiddleware,
@@ -354,7 +399,8 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-CSRF-Token", "X-Profile-Id"],
-    expose_headers=["X-Profile-Locked", "X-Request-Id"],
+    expose_headers=["X-Profile-Locked", "X-Request-Id", "X-Response-Time-Ms"],
+    max_age=600,
 )
 
 
@@ -398,6 +444,7 @@ app.include_router(family.router, dependencies=protected)
 app.include_router(investments.router, dependencies=protected)
 app.include_router(transactions.router, dependencies=protected)
 app.include_router(portfolio.router, dependencies=protected)
+app.include_router(portfolio.dashboard_router, dependencies=protected)
 app.include_router(alerts.router, dependencies=protected)
 app.include_router(data.router, dependencies=protected)
 app.include_router(smart_import.router, dependencies=protected)

@@ -39,12 +39,15 @@ export default function AlertsPanel({ alerts = [], onRefresh, compact = false })
     groupMap.get(alert.alert_type).items.push(alert);
   }
 
-  const handleDismiss = async (alert) => {
-    const key = `${alert.investment_id}:${alert.alert_type}:dismiss`;
+  const handleRemindLater = async (alert) => {
+    const key = `${alert.investment_id}:${alert.alert_type}:later`;
     setBusyKey(key);
     try {
-      await api.dismissAlert(alert.investment_id, alert.alert_type);
-      showToast("Alert hidden.");
+      await api.dismissAlert(alert.investment_id, alert.alert_type, {
+        mode: "later",
+        targetDate: alert.date,
+      });
+      showToast("We'll remind you again on the next reminder day.");
       onRefresh?.();
     } catch (err) {
       showToast(err.message, "error");
@@ -53,12 +56,15 @@ export default function AlertsPanel({ alerts = [], onRefresh, compact = false })
     }
   };
 
-  const handleSnooze = async (alert) => {
-    const key = `${alert.investment_id}:${alert.alert_type}:snooze`;
+  const handleStopForever = async (alert) => {
+    const key = `${alert.investment_id}:${alert.alert_type}:forever`;
     setBusyKey(key);
     try {
-      await api.snoozeAlert(alert.investment_id, alert.alert_type, 7);
-      showToast("We'll remind you again in 7 days.");
+      await api.dismissAlert(alert.investment_id, alert.alert_type, {
+        mode: "forever",
+        targetDate: alert.date,
+      });
+      showToast("Reminders stopped for this date. You can turn them back on from the item's page.");
       onRefresh?.();
     } catch (err) {
       showToast(err.message, "error");
@@ -115,6 +121,7 @@ export default function AlertsPanel({ alerts = [], onRefresh, compact = false })
                       </span>
                       <span className="text-muted" style={{ fontSize: "0.78rem" }}>
                         {formatDate(a.date)}
+                        {a.id_last4 ? ` · ${a.id_last4}` : ""}
                       </span>
                     </div>
                     <div className="alert-row-msg">{a.message}</div>
@@ -145,37 +152,24 @@ export default function AlertsPanel({ alerts = [], onRefresh, compact = false })
                       <Edit2 size={13} /> Renew / Edit
                     </button>
 
-                    {!compact && (
-                      <button
-                        className="btn btn-secondary btn-sm"
-                        disabled={isBusy}
-                        onClick={() => handleSnooze(a)}
-                        title="Remind me in 7 days"
-                      >
-                        <Clock size={13} /> Remind in 7d
-                      </button>
-                    )}
-
-                    {compact && (
-                      <button
-                        className="btn btn-ghost btn-sm"
-                        disabled={isBusy}
-                        onClick={() => handleSnooze(a)}
-                        title="Remind me in 7 days"
-                      >
-                        <Clock size={13} /> 7d
-                      </button>
-                    )}
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      disabled={isBusy}
+                      onClick={() => handleRemindLater(a)}
+                      title="Remind me later"
+                    >
+                      <Clock size={13} /> {compact ? "Later" : "Remind me later"}
+                    </button>
 
                     <button
                       className="btn btn-ghost btn-sm"
                       disabled={isBusy}
-                      onClick={() => handleDismiss(a)}
-                      title="Hide alert"
-                      aria-label="Hide alert"
+                      onClick={() => handleStopForever(a)}
+                      title="Don't remind me again for this one"
+                      aria-label="Don't remind me again for this one"
                     >
                       {compact ? <X size={14} /> : <BellOff size={13} />}
-                      {!compact && " Hide"}
+                      {!compact && " Don't remind"}
                     </button>
                   </div>
                 </div>

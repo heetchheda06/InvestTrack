@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Download, Edit2, IndianRupee, Pause, Play, Plus, Search, Sparkles, Tag, Trash2, TrendingDown, TrendingUp, Wallet, X } from "lucide-react";
-import { api } from "../api/client";
+import { api, getCachedSnapshot } from "../api/client";
 import { Amount, Percent as PercentValue } from "../components/Amount";
 import { AssetAvatar, AssetIcon, AssetTypeBadge } from "../components/AssetBadge";
 import ConfirmModal from "../components/ConfirmModal";
@@ -55,6 +55,7 @@ export default function Investments() {
   const [error, setError] = useState("");
 
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [sortBy, setSortBy] = useState("current_value");
   const [sortDir, setSortDir] = useState("desc");
 
@@ -80,28 +81,48 @@ export default function Investments() {
     setSearchParams(next);
   };
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 280);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const loadInvestments = async () => {
-    setLoading(true);
+    const qs = new URLSearchParams();
+    if (activeTab) qs.set("asset_type", activeTab);
+    if (debouncedSearch) qs.set("search", debouncedSearch);
+    qs.set("sort_by", sortBy);
+    qs.set("sort_dir", sortDir);
+    const cacheSnap = getCachedSnapshot(`/investments/overview?${qs.toString()}`);
+    if (cacheSnap) {
+      setItems(cacheSnap.items || []);
+      setTabSummary(cacheSnap.summary || null);
+      if (!activeTab && !debouncedSearch) {
+        setAllItems(cacheSnap.items || []);
+      }
+      setLoading(false);
+    } else if (items.length === 0) {
+      setLoading(true);
+    }
     setError("");
     try {
-      const [filtered, unfiltered, summaryRes] = await Promise.all([
-        api.listInvestments({
-          asset_type: activeTab,
-          search,
-          sort_by: sortBy,
-          sort_dir: sortDir,
-        }),
-        api.listInvestments(),
-        api.getPortfolioSummary({
-          asset_type: activeTab,
-          search,
-        }),
-      ]);
-      setItems(filtered);
-      setAllItems(unfiltered);
-      setTabSummary(summaryRes.summary);
+      const overview = await api.getInvestmentsOverview({
+        asset_type: activeTab,
+        search: debouncedSearch,
+        sort_by: sortBy,
+        sort_dir: sortDir,
+      });
+      setItems(overview.items || []);
+      setTabSummary(overview.summary || null);
+      if (!activeTab && !debouncedSearch) {
+        setAllItems(overview.items || []);
+      } else if (allItems.length === 0) {
+        const unfiltered = await api.listInvestments();
+        setAllItems(unfiltered);
+      }
     } catch (err) {
-      setError(err.message);
+      if (!cacheSnap) setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -109,7 +130,7 @@ export default function Investments() {
 
   useEffect(() => {
     loadInvestments();
-  }, [activeTab, search, sortBy, sortDir]);
+  }, [activeTab, debouncedSearch, sortBy, sortDir]);
 
   const counts = useMemo(() => {
     const map = { "": allItems.length };

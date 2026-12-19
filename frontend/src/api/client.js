@@ -3,9 +3,25 @@ const WAKE_RETRY_STATUSES = new Set([502, 503, 504]);
 const DEFAULT_WAKE_BUDGET_MS = 90000;
 let memoryCsrfToken = "";
 let activeProfileId = localStorage.getItem("investtrack_active_profile_id") || "";
+const swrCache = new Map();
+const inFlightRequests = new Map();
+
+export function clearApiCache() {
+  swrCache.clear();
+  inFlightRequests.clear();
+}
+
+export function getCachedSnapshot(path) {
+  const key = `${activeProfileId}:${path}`;
+  return swrCache.get(key)?.data ?? null;
+}
 
 export function setActiveProfileId(id) {
-  activeProfileId = id ? String(id) : "";
+  const next = id ? String(id) : "";
+  if (next !== activeProfileId) {
+    clearApiCache();
+  }
+  activeProfileId = next;
   if (activeProfileId) {
     localStorage.setItem("investtrack_active_profile_id", activeProfileId);
   } else {
@@ -219,8 +235,28 @@ async function request(path, options = {}) {
     if (retryAfter) err.retryAfter = Number(retryAfter);
     throw err;
   }
-  if (res.status === 204) return null;
-  return res.json();
+  if (res.status === 204) {
+    clearApiCache();
+    return null;
+  }
+  const data = await res.json();
+  if (method === "GET") {
+    swrCache.set(`${activeProfileId}:${path}`, { ts: Date.now(), data });
+  } else {
+    clearApiCache();
+  }
+  return data;
+}
+
+function cachedGetRequest(path, options = {}) {
+  const key = `${activeProfileId}:${path}`;
+  const existing = inFlightRequests.get(key);
+  if (existing) return existing;
+  const p = request(path, options).finally(() => {
+    inFlightRequests.delete(key);
+  });
+  inFlightRequests.set(key, p);
+  return p;
 }
 
 export const api = {
@@ -425,16 +461,18 @@ export const api = {
   getFamilyOverview: () => request("/family/overview"),
 
   // Portfolio & Assets
+  getDashboard: (premiumScope = "profile") =>
+    cachedGetRequest(`/dashboard?premium_scope=${encodeURIComponent(premiumScope)}`),
   getPortfolioSummary: (params = {}) => {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== undefined && v !== null && v !== "") qs.set(k, v);
     });
     const query = qs.toString();
-    return request(`/portfolio/summary${query ? `?${query}` : ""}`);
+    return cachedGetRequest(`/portfolio/summary${query ? `?${query}` : ""}`);
   },
   getPremiumCalendar: (scope = "profile") =>
-    request(`/portfolio/premium-calendar?scope=${encodeURIComponent(scope)}`),
+    cachedGetRequest(`/portfolio/premium-calendar?scope=${encodeURIComponent(scope)}`),
   markPremiumPaid: (id) =>
     request(`/investments/${id}/mark-premium-paid`, { method: "POST" }),
   adjustPremiumSchedule: (id, payload) =>
@@ -452,7 +490,20 @@ export const api = {
       if (v !== undefined && v !== null && v !== "") qs.set(k, v);
     });
     const query = qs.toString();
-    return request(`/investments${query ? `?${query}` : ""}`);
+    return cachedGetRequest(`/investments${query ? `?${query}` : ""}`);
+  },
+
+  getInvestmentsOverview: (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") qs.set(k, v);
+    });
+    const query = qs.toString();
+    return cachedGetRequest(`/investments/overview${query ? `?${query}` : ""}`);
+  },
+
+  prefetchInvestments: () => {
+    cachedGetRequest("/investments/overview?sort_by=current_value&sort_dir=desc").catch(() => {});
   },
 
   getInvestment: (id) => request(`/investments/${id}`),
@@ -792,17 +843,34 @@ export const api = {
     });
   },
 
-  getAlerts: () => request("/alerts"),
+  getAlerts: (includeOverdue = false) =>
+    request(`/alerts${includeOverdue ? "?include_overdue=true" : ""}`),
 
-  dismissAlert: (investmentId, alertType) =>
+  dismissAlert: (investmentId, alertType, { mode = "later", targetDate = null } = {}) =>
     request(`/alerts/${investmentId}/${alertType}/dismiss`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, target_date: targetDate }),
     }),
 
-  snoozeAlert: (investmentId, alertType, days = 7) =>
+  snoozeAlert: (investmentId, alertType, days = 2, targetDate = null) =>
     request(`/alerts/${investmentId}/${alertType}/snooze`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ days }),
+      body: JSON.stringify({ days, target_date: targetDate }),
+    }),
+
+  enableAlert: (investmentId, alertType) =>
+    request(`/alerts/${investmentId}/${alertType}/enable`, {
+      method: "POST",
+    }),
+
+  getReminderSettings: () => request("/alerts/settings"),
+
+  updateReminderSettings: (payload) =>
+    request("/alerts/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
     }),
 };

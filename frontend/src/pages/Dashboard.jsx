@@ -26,7 +26,7 @@ import {
   TrendingUp,
   Wallet,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, getCachedSnapshot } from "../api/client";
 import AlertsPanel from "../components/AlertsPanel";
 import { Amount, Percent as PercentValue, PrivacyEyeButton } from "../components/Amount";
 import AnimatedNumber from "../components/AnimatedNumber";
@@ -135,27 +135,25 @@ function ChartTooltip({ active, payload, label, isCurrency = true }) {
 export default function Dashboard() {
   const { effectsDisabled, celebrate } = useScene();
   const { amountsVisible } = usePrivacy();
-  const [data, setData] = useState(null);
-  const [activeAlerts, setActiveAlerts] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const initialDash = getCachedSnapshot("/dashboard?premium_scope=profile");
+  const [data, setData] = useState(initialDash);
+  const [activeAlerts, setActiveAlerts] = useState(initialDash?.active_alerts?.alerts || []);
+  const [loading, setLoading] = useState(!initialDash);
   const [error, setError] = useState("");
   const [showAdd, setShowAdd] = useState(false);
   const [premScope, setPremScope] = useState("profile");
-  const [premCalendar, setPremCalendar] = useState(null);
+  const [premCalendar, setPremCalendar] = useState(initialDash?.premium_calendar || null);
   const rootRef = useRef(null);
 
   const loadSummary = async (scopeOverride = premScope) => {
-    setLoading(true);
+    const cached = getCachedSnapshot(`/dashboard?premium_scope=${encodeURIComponent(scopeOverride)}`);
+    if (!cached && !data) setLoading(true);
     setError("");
     try {
-      const [res, alertsRes, calRes] = await Promise.all([
-        api.getPortfolioSummary(),
-        api.getAlerts(),
-        api.getPremiumCalendar(scopeOverride).catch(() => null),
-      ]);
+      const res = await api.getDashboard(scopeOverride);
       setData(res);
-      setActiveAlerts(alertsRes.alerts || []);
-      if (calRes) setPremCalendar(calRes);
+      setActiveAlerts(res?.active_alerts?.alerts || []);
+      if (res?.premium_calendar) setPremCalendar(res.premium_calendar);
 
       if (
         res?.summary?.current_value >= 1_000_000 &&
@@ -165,7 +163,7 @@ export default function Dashboard() {
         celebrate("milestone");
       }
     } catch (err) {
-      setError(err.message);
+      if (!data) setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -173,9 +171,15 @@ export default function Dashboard() {
 
   useEffect(() => {
     loadSummary();
+    const idleTimer = setTimeout(() => {
+      api.prefetchInvestments();
+    }, 1200);
     const handler = () => loadSummary();
     window.addEventListener("investtrack:alerts-updated", handler);
-    return () => window.removeEventListener("investtrack:alerts-updated", handler);
+    return () => {
+      clearTimeout(idleTimer);
+      window.removeEventListener("investtrack:alerts-updated", handler);
+    };
   }, []);
 
   useEffect(() => {
@@ -396,7 +400,7 @@ export default function Dashboard() {
         <div className="card-title">
           <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
             <Bell size={17} style={{ color: "var(--highlight)" }} />
-            Alerts
+            Coming up
             {activeAlerts.length > 0 && (
               <span className="badge badge-warn">{activeAlerts.length}</span>
             )}

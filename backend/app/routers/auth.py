@@ -1379,6 +1379,8 @@ def update_privacy_settings(
             "include_insurance_in_invested": bool(payload.include_insurance_in_invested),
         },
     )
+    from ..cache import response_cache
+    response_cache.invalidate_user(user.id)
     return {
         "hide_amounts_auto_seconds": int(payload.hide_amounts_auto_seconds),
         "pin_to_reveal_amounts": bool(payload.pin_to_reveal_amounts),

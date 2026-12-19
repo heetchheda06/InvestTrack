@@ -59,7 +59,7 @@ def get_family_overview(
         )["summary"]
 
         alert_states = store.list_alert_states(profile_id=prof.id)
-        prof_alerts = compute_alerts(invs, alert_states)
+        prof_alerts = compute_alerts(invs, alert_states, settings=user)
         for al in prof_alerts:
             al_copy = dict(al)
             al_copy["profile_id"] = prof.id

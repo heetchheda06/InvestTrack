@@ -2461,3 +2461,103 @@ tr:last-child td {
     visibility: hidden;
   }
 }
+
+/* Settings Sub-Tabs Shell */
+.settings-shell {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.5rem;
+  position: sticky;
+  top: 84px;
+}
+
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: 100%;
+  min-height: 44px;
+  padding: 0.55rem 0.8rem;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.settings-nav-item:hover {
+  background: var(--surface-alt);
+  color: var(--text);
+}
+
+.settings-nav-item.active {
+  background: var(--primary-gradient);
+  color: var(--on-primary, #fff);
+  font-weight: 600;
+}
+
+.settings-nav-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.settings-nav-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-nav-desc {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.settings-content {
+  min-width: 0;
+  max-width: 820px;
+}
+
+.settings-mobile-back {
+  margin-bottom: 0.85rem;
+}
+
+@media (max-width: 900px) and (min-width: 640px) {
+  .settings-shell {
+    grid-template-columns: 190px minmax(0, 1fr);
+    gap: 1rem;
+  }
+}
+
+@media (max-width: 639px) {
+  .settings-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-nav {
+    position: static;
+    gap: 0.35rem;
+  }
+
+  .settings-nav-item {
+    padding: 0.75rem 0.85rem;
+  }
+}

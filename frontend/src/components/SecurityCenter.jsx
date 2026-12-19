@@ -14,7 +14,7 @@ import { formatApiError } from "../utils/apiError";
 import { PasswordInput } from "./AuthWidgets";
 import { useToast } from "./ToastContext";
 
-export default function SecurityCenter({ user, onUserUpdated }) {
+export default function SecurityCenter({ user, onUserUpdated, mode = "all" }) {
   const { showToast } = useToast();
 
   // 2FA state
@@ -158,9 +158,13 @@ export default function SecurityCenter({ user, onUserUpdated }) {
     }
   };
 
+  const showSecurity = mode === "all" || mode === "security";
+  const showAbout = mode === "all" || mode === "about";
+  const showDanger = mode === "all" || mode === "profile_danger";
+
   return (
-    <div style={{ display: "grid", gap: "1.25rem", marginTop: "1.25rem" }}>
-      {!user?.totp_enabled && (
+    <div style={{ display: "grid", gap: "1.25rem", marginTop: mode === "all" ? "1.25rem" : 0 }}>
+      {showSecurity && !user?.totp_enabled && (
         <div
           className="card"
           style={{
@@ -189,8 +193,9 @@ export default function SecurityCenter({ user, onUserUpdated }) {
         </div>
       )}
 
-      <div className="grid-2">
-        {/* Two-Factor Authentication */}
+      {showSecurity && (
+        <div className="grid-2">
+          {/* Two-Factor Authentication */}
         <div className="card">
           <div className="card-title">
             <span>Extra security code from your phone app</span>
@@ -359,9 +364,12 @@ export default function SecurityCenter({ user, onUserUpdated }) {
           </div>
         </div>
       </div>
+      )}
 
-      <div className="grid-2">
+      {(showSecurity || showAbout || showDanger) && (
+      <div className={showSecurity && (showAbout || showDanger) ? "grid-2" : undefined}>
         {/* Recent account activity */}
+        {showSecurity && (
         <div className="card">
           <div className="card-title">
             <span>Recent account activity</span>
@@ -413,14 +421,19 @@ export default function SecurityCenter({ user, onUserUpdated }) {
             )}
           </div>
         </div>
+        )}
 
         {/* Privacy & Account Lifecycle */}
-        <div className="card">
+        {(showAbout || showDanger) && (
+        <div
+          className="card"
+          style={showDanger && !showAbout ? { borderColor: "rgba(251, 113, 133, 0.35)" } : undefined}
+        >
           <div className="card-title">
-            <span>Privacy &amp; Your Data</span>
-            <Trash2 size={16} className="text-muted" />
+            <span>{showAbout ? "Privacy & Your Data" : "Danger Zone"}</span>
+            <Trash2 size={16} className={showDanger && !showAbout ? "text-loss" : "text-muted"} />
           </div>
-          {privacy && (
+          {showAbout && privacy && (
             <ul className="text-muted" style={{ fontSize: "0.82rem", paddingLeft: "1.1rem", marginBottom: "0.9rem" }}>
               {privacy.stored_data?.map((line, i) => (
                 <li key={`s-${i}`} style={{ marginBottom: 4 }}>{line}</li>
@@ -431,14 +444,18 @@ export default function SecurityCenter({ user, onUserUpdated }) {
             </ul>
           )}
           <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", marginBottom: "0.9rem" }}>
-            <a href={api.exportAllDataUrl()} className="btn btn-secondary btn-sm">
-              <Download size={14} /> Download all my data
-            </a>
-            <button type="button" className="btn btn-danger btn-sm" onClick={() => setDelOpen((v) => !v)}>
-              <Trash2 size={14} /> Delete My Account
-            </button>
+            {showAbout && (
+              <a href={api.exportAllDataUrl()} className="btn btn-secondary btn-sm">
+                <Download size={14} /> Download all my data
+              </a>
+            )}
+            {showDanger && (
+              <button type="button" className="btn btn-danger btn-sm" onClick={() => setDelOpen((v) => !v)}>
+                <Trash2 size={14} /> Delete My Account
+              </button>
+            )}
           </div>
-          {delOpen && (
+          {showDanger && delOpen && (
             <form onSubmit={handleDeleteAccount} className="auth-form" style={{ marginTop: "0.5rem" }}>
               <p className="text-muted" style={{ fontSize: "0.82rem" }}>
                 Your account and all records will be permanently removed after a 7-day grace period.
@@ -465,7 +482,9 @@ export default function SecurityCenter({ user, onUserUpdated }) {
             </form>
           )}
         </div>
+        )}
       </div>
+      )}
     </div>
   );
 }

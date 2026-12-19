@@ -208,6 +208,8 @@ class AlertState(Base):
     alert_type: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     dismissed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     snoozed_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    target_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    last_emailed_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
 
 
 class User(Base):
@@ -231,6 +233,15 @@ class User(Base):
     pin_to_reveal_amounts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     also_hide_percentages: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     include_insurance_in_invested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reminder_start_days: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
+    reminder_repeat_days: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    reminder_lic_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    reminder_fd_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    reminder_other_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    reminder_sip_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    reminder_email_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reminder_email_time: Mapped[str] = mapped_column(String(10), nullable=False, default="09:00")
+    reminder_last_email_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )

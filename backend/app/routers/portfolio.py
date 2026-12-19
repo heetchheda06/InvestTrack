@@ -4,12 +4,15 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from ..alerts import compute_alerts
+from ..cache import response_cache
 from ..calculations import calculate_portfolio_summary, compute_insurance_schedule
 from ..schemas import AssetType
 from ..security import get_active_profile, get_current_user, get_unlocked_profile_ids
 from ..store import get_store
 
 router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
+dashboard_router = APIRouter(prefix="/api", tags=["dashboard"])
 
 
 @router.get("/summary")
@@ -20,10 +23,15 @@ def get_portfolio_summary(
     profile=Depends(get_active_profile),
     store=Depends(get_store),
 ):
+    include_ins = bool(getattr(user, "include_insurance_in_invested", False))
+    cache_key = (user.id, profile.id, "portfolio_summary", asset_type or "", search or "", include_ins)
+    cached = response_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
     investments = store.list_investments(
         asset_type=asset_type, search=search, profile_id=profile.id
     )
-    include_ins = bool(getattr(user, "include_insurance_in_invested", False))
     summary = calculate_portfolio_summary(investments, include_insurance_in_invested=include_ins)
     notices = store.list_active_notices()
     summary["migration_notices"] = [
@@ -36,7 +44,61 @@ def get_portfolio_summary(
         }
         for n in notices
     ]
+    response_cache.set(cache_key, summary)
     return summary
+
+
+@dashboard_router.get("/dashboard")
+def get_dashboard_bundle(
+    request: Request,
+    premium_scope: Literal["profile", "family"] = "profile",
+    user=Depends(get_current_user),
+    profile=Depends(get_active_profile),
+    store=Depends(get_store),
+):
+    """Combined endpoint for the Dashboard: returns summary, alerts, and premium calendar in one call."""
+    include_ins = bool(getattr(user, "include_insurance_in_invested", False))
+    cache_key = (user.id, profile.id, "dashboard", premium_scope, include_ins)
+    cached = response_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    investments = store.list_investments(profile_id=profile.id)
+    summary = calculate_portfolio_summary(investments, include_insurance_in_invested=include_ins)
+    notices = store.list_active_notices()
+    summary["migration_notices"] = [
+        {
+            "id": n.id,
+            "notice_type": n.notice_type,
+            "title": n.title,
+            "message": n.message,
+            "items": json.loads(n.details_json) if n.details_json else [],
+        }
+        for n in notices
+    ]
+
+    alert_states = store.list_alert_states(profile_id=profile.id)
+    active_alerts = compute_alerts(investments, alert_states, settings=user)
+    from .alerts import send_due_reminder_email_if_needed
+    send_due_reminder_email_if_needed(user, active_alerts, store)
+    prem_cal = get_premium_calendar(
+        request=request,
+        scope=premium_scope,
+        profile=profile,
+        user=user,
+        store=store,
+    )
+
+    payload = {
+        **summary,
+        "active_alerts": {
+            "count": len([a for a in active_alerts if not a.get("is_archived_overdue")]),
+            "alerts": active_alerts,
+        },
+        "premium_calendar": prem_cal,
+    }
+    response_cache.set(cache_key, payload)
+    return payload
 
 
 @router.post("/notices/{notice_id}/ack")

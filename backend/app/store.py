@@ -643,6 +643,8 @@ class SQLStore:
         dismissed_at: Optional[datetime],
         snoozed_until: Optional[date],
         profile_id: Optional[int] = None,
+        target_date: Optional[date] = None,
+        last_emailed_date: Optional[date] = None,
     ) -> None:
         state = (
             self.db.query(AlertState)
@@ -659,11 +661,31 @@ class SQLStore:
                 alert_type=alert_type,
                 dismissed_at=dismissed_at,
                 snoozed_until=snoozed_until,
+                target_date=target_date,
+                last_emailed_date=last_emailed_date,
             )
             self.db.add(state)
         else:
             state.dismissed_at = dismissed_at
             state.snoozed_until = snoozed_until
+            if target_date is not None:
+                state.target_date = target_date
+            if last_emailed_date is not None:
+                state.last_emailed_date = last_emailed_date
+        self.db.commit()
+
+    def clear_alert_state(
+        self,
+        investment_id: int,
+        alert_type: Optional[str] = None,
+        profile_id: Optional[int] = None,
+    ) -> None:
+        q = self.db.query(AlertState).filter(AlertState.investment_id == investment_id)
+        if alert_type is not None:
+            q = q.filter(AlertState.alert_type == alert_type)
+        if profile_id is not None:
+            q = q.filter(AlertState.profile_id == profile_id)
+        q.delete(synchronize_session=False)
         self.db.commit()
 
     # --- Bulk CSV & Backup/Restore ---
@@ -886,12 +908,17 @@ def ensure_mongo_indexes(db) -> None:
     db["profiles"].create_index("owner_user_id")
     db["investments"].create_index("id", unique=True)
     db["investments"].create_index("profile_id")
+    db["investments"].create_index([("profile_id", 1), ("asset_type", 1)])
+    db["investments"].create_index([("profile_id", 1), ("status", 1)])
     db["transactions"].create_index("id", unique=True)
     db["transactions"].create_index("investment_id")
     db["transactions"].create_index("profile_id")
+    db["transactions"].create_index([("profile_id", 1), ("date", -1)])
+    db["transactions"].create_index([("investment_id", 1), ("date", 1)])
     db["alert_states"].create_index(
         [("investment_id", 1), ("alert_type", 1), ("profile_id", 1)], unique=True
     )
+    db["alert_states"].create_index([("profile_id", 1), ("investment_id", 1)])
     db["recovery_codes"].create_index("id", unique=True)
     db["recovery_codes"].create_index("user_id")
     db["otp_codes"].create_index("id", unique=True)
@@ -926,7 +953,8 @@ def _get_mongo_db():
             uri.strip(),
             serverSelectionTimeoutMS=5000,
             connectTimeoutMS=5000,
-            socketTimeoutMS=20000,
+            socketTimeoutMS=15000,
+            maxIdleTimeMS=45000,
             maxPoolSize=10,
             minPoolSize=1,
             retryWrites=True,
@@ -1004,6 +1032,15 @@ class MongoStore:
             pin_to_reveal_amounts=bool(doc.get("pin_to_reveal_amounts", False)),
             also_hide_percentages=bool(doc.get("also_hide_percentages", False)),
             include_insurance_in_invested=bool(doc.get("include_insurance_in_invested", False)),
+            reminder_start_days=int(doc.get("reminder_start_days", 10)),
+            reminder_repeat_days=int(doc.get("reminder_repeat_days", 2)),
+            reminder_lic_enabled=bool(doc.get("reminder_lic_enabled", True)),
+            reminder_fd_enabled=bool(doc.get("reminder_fd_enabled", True)),
+            reminder_other_enabled=bool(doc.get("reminder_other_enabled", True)),
+            reminder_sip_enabled=bool(doc.get("reminder_sip_enabled", True)),
+            reminder_email_enabled=bool(doc.get("reminder_email_enabled", False)),
+            reminder_email_time=doc.get("reminder_email_time", "09:00"),
+            reminder_last_email_date=_to_date(doc.get("reminder_last_email_date")),
             created_at=_to_dt(doc.get("created_at")),
             updated_at=_to_dt(doc.get("updated_at")),
         )
@@ -1742,6 +1779,8 @@ class MongoStore:
                 alert_type=d["alert_type"],
                 dismissed_at=_to_dt(d.get("dismissed_at")),
                 snoozed_until=_to_date(d.get("snoozed_until")),
+                target_date=_to_date(d.get("target_date")),
+                last_emailed_date=_to_date(d.get("last_emailed_date")),
             )
             for d in docs
         ]
@@ -1753,6 +1792,8 @@ class MongoStore:
         dismissed_at: Optional[datetime],
         snoozed_until: Optional[date],
         profile_id: Optional[int] = None,
+        target_date: Optional[date] = None,
+        last_emailed_date: Optional[date] = None,
     ) -> None:
         upd: dict[str, Any] = {
             "dismissed_at": dismissed_at,
@@ -1760,11 +1801,28 @@ class MongoStore:
         }
         if profile_id is not None:
             upd["profile_id"] = profile_id
+        if target_date is not None:
+            upd["target_date"] = _ser_date(target_date)
+        if last_emailed_date is not None:
+            upd["last_emailed_date"] = _ser_date(last_emailed_date)
         self.db["alert_states"].update_one(
             {"investment_id": investment_id, "alert_type": alert_type},
             {"$set": upd},
             upsert=True,
         )
+
+    def clear_alert_state(
+        self,
+        investment_id: int,
+        alert_type: Optional[str] = None,
+        profile_id: Optional[int] = None,
+    ) -> None:
+        q: dict[str, Any] = {"investment_id": investment_id}
+        if alert_type is not None:
+            q["alert_type"] = alert_type
+        if profile_id is not None:
+            q["profile_id"] = profile_id
+        self.db["alert_states"].delete_many(q)
 
     # --- Bulk CSV & Backup/Restore ---
     def export_all_for_backup(self, profile_id: Optional[int] = None) -> list[SimpleNamespace]:

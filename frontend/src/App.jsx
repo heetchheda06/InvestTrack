@@ -5,21 +5,23 @@ import { api } from "./api/client";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./components/Layout";
 import { ToastProvider } from "./components/ToastContext";
+import { DashboardSkeleton } from "./components/Skeleton";
 import WealthLoader from "./components/WealthLoader";
 import ProfilePicker from "./components/ProfilePicker";
 import { ProfileProvider, useProfiles } from "./context/ProfileContext";
 import { PrivacyProvider } from "./context/PrivacyContext";
 import { SceneProvider, useScene } from "./context/SceneContext";
 import { signOutFirebase } from "./lib/firebase";
-import Dashboard from "./pages/Dashboard";
-import FamilyOverview from "./pages/FamilyOverview";
-import InvestmentDetail from "./pages/InvestmentDetail";
-import Investments from "./pages/Investments";
-import LoginFlow from "./pages/LoginFlow";
-import Profiles from "./pages/Profiles";
-import Settings from "./pages/Settings";
-import SmartImport from "./pages/SmartImport";
-import Transactions from "./pages/Transactions";
+
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const FamilyOverview = lazy(() => import("./pages/FamilyOverview"));
+const InvestmentDetail = lazy(() => import("./pages/InvestmentDetail"));
+const Investments = lazy(() => import("./pages/Investments"));
+const LoginFlow = lazy(() => import("./pages/LoginFlow"));
+const Profiles = lazy(() => import("./pages/Profiles"));
+const Settings = lazy(() => import("./pages/Settings"));
+const SmartImport = lazy(() => import("./pages/SmartImport"));
+const Transactions = lazy(() => import("./pages/Transactions"));
 
 const ThreeBackground = lazy(() => import("./three/ThreeBackground"));
 
@@ -47,17 +49,20 @@ function AnimatedRoutes({ user, onUserUpdated }) {
   return (
     <AnimatePresence mode="wait">
       <motion.div key={location.pathname} {...motionProps}>
-        <Routes location={location}>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/investments" element={<Investments />} />
-          <Route path="/investments/:id" element={<InvestmentDetail />} />
-          <Route path="/transactions" element={<Transactions />} />
-          <Route path="/smart-import" element={<SmartImport />} />
-          <Route path="/profiles" element={<Profiles />} />
-          <Route path="/family" element={<FamilyOverview />} />
-          <Route path="/settings" element={<Settings user={user} onUserUpdated={onUserUpdated} />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <Suspense fallback={<DashboardSkeleton />}>
+          <Routes location={location}>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/investments" element={<Investments />} />
+            <Route path="/investments/:id" element={<InvestmentDetail />} />
+            <Route path="/transactions" element={<Transactions />} />
+            <Route path="/smart-import" element={<SmartImport />} />
+            <Route path="/profiles" element={<Profiles />} />
+            <Route path="/family" element={<FamilyOverview />} />
+            <Route path="/settings" element={<Settings user={user} onUserUpdated={onUserUpdated} />} />
+            <Route path="/settings/:tab" element={<Settings user={user} onUserUpdated={onUserUpdated} />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </motion.div>
     </AnimatePresence>
   );
@@ -230,20 +235,22 @@ function AppShell() {
             onRetry={checkAuth}
           />
         ) : !authState.authenticated ? (
-          <LoginFlow
-            needsSetup={authState.needsSetup}
-            initialLockState={authState.lockState}
-            onAuthenticated={(user) => {
-              setSceneMode("dashboard");
-              setAuthState({
-                phase: "ready",
-                authenticated: true,
-                needsSetup: false,
-                user,
-                lockState: null,
-              });
-            }}
-          />
+          <Suspense fallback={<WealthLoader status="loading" />}>
+            <LoginFlow
+              needsSetup={authState.needsSetup}
+              initialLockState={authState.lockState}
+              onAuthenticated={(user) => {
+                setSceneMode("dashboard");
+                setAuthState({
+                  phase: "ready",
+                  authenticated: true,
+                  needsSetup: false,
+                  user,
+                  lockState: null,
+                });
+              }}
+            />
+          </Suspense>
         ) : (
           <ProfileProvider authenticated={authState.authenticated}>
             <AuthenticatedContent
