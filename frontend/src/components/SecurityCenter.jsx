@@ -104,17 +104,30 @@ export default function SecurityCenter({ user, onUserUpdated, mode = "all" }) {
     }
   };
 
-  const handleRevokeSession = async (sid) => {
+  const handleRevokeSession = async (device) => {
+    const label = device.label || device.device_info || "this device";
+    const msg = device.is_current
+      ? `Sign out of ${label} (this device)? You will need to sign in again.`
+      : `Sign out of ${label}?`;
+    if (!window.confirm(msg)) return;
     try {
-      await api.revokeSession(sid);
+      await api.revokeSession(device.id);
       showToast("Device signed out.", "success");
-      loadSecurityData();
+      if (device.is_current) {
+        window.dispatchEvent(new Event("investtrack:session-expired"));
+      } else {
+        loadSecurityData();
+      }
     } catch (err) {
       showToast(formatApiError(err), "error");
     }
   };
 
   const handleRevokeAll = async (keepCurrent) => {
+    const msg = keepCurrent
+      ? "Sign out all other devices? This device will stay signed in."
+      : "Sign out everywhere, including this device? You will need to sign in again.";
+    if (!window.confirm(msg)) return;
     try {
       await api.revokeAllSessions(keepCurrent);
       showToast(keepCurrent ? "Signed out all other devices." : "Signed out everywhere.", "success");
@@ -328,40 +341,58 @@ export default function SecurityCenter({ user, onUserUpdated, mode = "all" }) {
                     justifyContent: "space-between",
                     alignItems: "center",
                     gap: "0.75rem",
-                    padding: "0.6rem 0.75rem",
+                    padding: "0.65rem 0.8rem",
                     borderRadius: 10,
                     background: "var(--surface-2, rgba(255,255,255,0.04))",
                   }}
                 >
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: "0.86rem", display: "flex", alignItems: "center", gap: "0.4rem" }}>
-                      {s.device_info}
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: "0.86rem", display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                      <span>{s.label || s.device_info}</span>
                       {s.is_current && <span className="badge badge-gain">This device</span>}
                     </div>
-                    <div className="text-muted" style={{ fontSize: "0.78rem" }}>
-                      Last active: {s.last_active_at ? new Date(s.last_active_at).toLocaleString() : "—"}
+                    <div className="text-muted" style={{ fontSize: "0.78rem", marginTop: "0.15rem" }}>
+                      Last login: {s.last_login_ist || "—"}
+                      {s.approx_location ? ` · ${s.approx_location}` : ""}
                     </div>
+                    {s.first_seen_ist && (
+                      <div className="text-muted" style={{ fontSize: "0.72rem", marginTop: "0.1rem", opacity: 0.8 }}>
+                        First seen: {s.first_seen_ist}
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
-                    onClick={() => handleRevokeSession(s.id)}
+                    onClick={() => handleRevokeSession(s)}
                     title="Sign out this device"
+                    style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: "0.35rem" }}
                   >
                     <LogOut size={14} />
+                    <span>Sign out</span>
                   </button>
                 </div>
               ))
             )}
           </div>
-          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleRevokeAll(true)}>
-              Sign out other devices
-            </button>
+          {sessions.length <= 1 && (
+            <p className="text-muted" style={{ fontSize: "0.8rem", marginBottom: "0.75rem" }}>
+              This is the only device signed in.
+            </p>
+          )}
+          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
+            {sessions.filter((s) => !s.is_current).length > 0 && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleRevokeAll(true)}>
+                Sign out other devices
+              </button>
+            )}
             <button type="button" className="btn btn-danger btn-sm" onClick={() => handleRevokeAll(false)}>
               Sign out everywhere
             </button>
           </div>
+          <p className="text-muted" style={{ fontSize: "0.76rem", margin: 0 }}>
+            A different browser, private window, or cleared cookies will show up as a new device.
+          </p>
         </div>
       </div>
       )}

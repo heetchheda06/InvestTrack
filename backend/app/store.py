@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -27,6 +28,7 @@ from .models import (
     RecoveryCode,
     Transaction,
     User,
+    UserDevice,
     UserSession,
 )
 
@@ -340,6 +342,7 @@ class SQLStore:
         device_info: str,
         ip_masked: Optional[str],
         expires_at: datetime,
+        device_id: Optional[str] = None,
     ) -> UserSession:
         now = _utc_now()
         sess = UserSession(
@@ -347,6 +350,7 @@ class SQLStore:
             family_id=family_id,
             user_id=user_id,
             refresh_token_hash=refresh_token_hash,
+            device_id=device_id,
             device_info=device_info[:200],
             ip_masked=ip_masked,
             created_at=now,
@@ -404,8 +408,153 @@ class SQLStore:
         if except_session_id:
             q = q.filter(UserSession.id != except_session_id)
         count = q.update({UserSession.revoked: True}, synchronize_session=False)
+        if not except_session_id:
+            self.db.query(UserDevice).filter(UserDevice.user_id == user_id).delete(
+                synchronize_session=False
+            )
         self.db.commit()
         return int(count)
+
+    def upsert_device_on_login(
+        self,
+        user_id: int,
+        device_id_hash: str,
+        label: str,
+        approx_location: Optional[str] = None,
+        now: Optional[datetime] = None,
+    ) -> tuple[UserDevice, bool, bool]:
+        ts = now or _utc_now()
+        existing = (
+            self.db.query(UserDevice)
+            .filter(
+                UserDevice.user_id == user_id,
+                UserDevice.device_id_hash == device_id_hash,
+            )
+            .first()
+        )
+        if existing is not None:
+            existing.last_login_at = ts
+            existing.label = label[:200]
+            if approx_location is not None:
+                existing.approx_location = approx_location[:120]
+            self.db.commit()
+            self.db.refresh(existing)
+            return existing, False, False
+
+        similar = (
+            self.db.query(UserDevice)
+            .filter(UserDevice.user_id == user_id, UserDevice.label == label[:200])
+            .first()
+        )
+        dev = UserDevice(
+            id=uuid.uuid4().hex,
+            user_id=user_id,
+            device_id_hash=device_id_hash,
+            label=label[:200],
+            approx_location=approx_location[:120] if approx_location else None,
+            first_seen_at=ts,
+            last_login_at=ts,
+            trusted=True,
+        )
+        self.db.add(dev)
+        self.db.commit()
+        self.db.refresh(dev)
+        return dev, True, similar is not None
+
+    def list_user_devices(self, user_id: int) -> list[UserDevice]:
+        cutoff = _utc_now() - timedelta(days=180)
+        self.db.query(UserDevice).filter(
+            UserDevice.user_id == user_id, UserDevice.last_login_at < cutoff
+        ).delete(synchronize_session=False)
+        self.db.commit()
+        return (
+            self.db.query(UserDevice)
+            .filter(UserDevice.user_id == user_id)
+            .order_by(UserDevice.last_login_at.desc())
+            .all()
+        )
+
+    def revoke_device(self, device_id: str, user_id: int) -> bool:
+        dev = (
+            self.db.query(UserDevice)
+            .filter(UserDevice.id == device_id, UserDevice.user_id == user_id)
+            .first()
+        )
+        if not dev:
+            return False
+        self.db.query(UserSession).filter(
+            UserSession.user_id == user_id, UserSession.device_id == device_id
+        ).update({UserSession.revoked: True}, synchronize_session=False)
+        self.db.delete(dev)
+        self.db.commit()
+        return True
+
+    def revoke_other_devices(
+        self,
+        user_id: int,
+        current_device_id: Optional[str] = None,
+        except_session_id: Optional[str] = None,
+    ) -> int:
+        q_sess = self.db.query(UserSession).filter(
+            UserSession.user_id == user_id, UserSession.revoked.is_(False)
+        )
+        if except_session_id:
+            q_sess = q_sess.filter(UserSession.id != except_session_id)
+        if current_device_id:
+            q_sess = q_sess.filter(
+                (UserSession.device_id.is_(None)) | (UserSession.device_id != current_device_id)
+            )
+        count = q_sess.update({UserSession.revoked: True}, synchronize_session=False)
+
+        q_dev = self.db.query(UserDevice).filter(UserDevice.user_id == user_id)
+        if current_device_id:
+            q_dev = q_dev.filter(UserDevice.id != current_device_id)
+        q_dev.delete(synchronize_session=False)
+        self.db.commit()
+        return int(count)
+
+    def migrate_devices(self) -> None:
+        """One-time merge of duplicate old sessions into unique UserDevice records & prune >30d expired."""
+        cutoff_30d = _utc_now() - timedelta(days=30)
+        self.db.query(UserSession).filter(
+            (UserSession.expires_at < cutoff_30d) | ((UserSession.revoked.is_(True)) & (UserSession.last_active_at < cutoff_30d))
+        ).delete(synchronize_session=False)
+
+        unlinked = (
+            self.db.query(UserSession)
+            .filter(UserSession.device_id.is_(None), UserSession.revoked.is_(False))
+            .all()
+        )
+        grouped: dict[tuple[int, str], list[UserSession]] = {}
+        for s in unlinked:
+            grouped.setdefault((s.user_id, s.device_info or "Unknown device"), []).append(s)
+
+        for (uid, label), rows in grouped.items():
+            newest = max(rows, key=lambda r: r.created_at)
+            earliest = min(rows, key=lambda r: r.created_at)
+            existing_dev = (
+                self.db.query(UserDevice)
+                .filter(UserDevice.user_id == uid, UserDevice.label == label[:200])
+                .first()
+            )
+            if existing_dev is None:
+                existing_dev = UserDevice(
+                    id=uuid.uuid4().hex,
+                    user_id=uid,
+                    device_id_hash=f"migrated:{uuid.uuid4().hex}",
+                    label=label[:200],
+                    first_seen_at=earliest.created_at,
+                    last_login_at=newest.created_at,
+                    trusted=True,
+                )
+                self.db.add(existing_dev)
+                self.db.flush()
+            else:
+                if newest.created_at > existing_dev.last_login_at:
+                    existing_dev.last_login_at = newest.created_at
+            for r in rows:
+                r.device_id = existing_dev.id
+        self.db.commit()
 
     def find_user_by_email_revert_token_hash(self, token_hash: str) -> Optional[User]:
         return (
@@ -942,7 +1091,12 @@ def ensure_mongo_indexes(db) -> None:
     db["user_sessions"].create_index("id", unique=True)
     db["user_sessions"].create_index("user_id")
     db["user_sessions"].create_index("family_id")
+    db["user_sessions"].create_index("device_id")
     db["user_sessions"].create_index("expires_at", expireAfterSeconds=0)
+    db["user_devices"].create_index("id", unique=True)
+    db["user_devices"].create_index("user_id")
+    db["user_devices"].create_index([("user_id", 1), ("device_id_hash", 1)])
+    db["user_devices"].create_index("last_login_at", expireAfterSeconds=180 * 24 * 3600)
     db["rate_limits"].create_index("key", unique=True)
     db["rate_limits"].create_index("expires_at", expireAfterSeconds=0)
 
@@ -1462,6 +1616,7 @@ class MongoStore:
         device_info: str,
         ip_masked: Optional[str],
         expires_at: datetime,
+        device_id: Optional[str] = None,
     ) -> SimpleNamespace:
         now = _utc_now()
         doc = {
@@ -1469,6 +1624,7 @@ class MongoStore:
             "family_id": family_id,
             "user_id": user_id,
             "refresh_token_hash": refresh_token_hash,
+            "device_id": device_id,
             "device_info": device_info[:200],
             "ip_masked": ip_masked,
             "created_at": now,
@@ -1488,6 +1644,7 @@ class MongoStore:
             family_id=doc["family_id"],
             user_id=doc["user_id"],
             refresh_token_hash=doc["refresh_token_hash"],
+            device_id=doc.get("device_id"),
             device_info=doc.get("device_info", "Unknown device"),
             ip_masked=doc.get("ip_masked"),
             created_at=_to_dt(doc.get("created_at")) or _utc_now(),
@@ -1538,7 +1695,133 @@ class MongoStore:
         if except_session_id:
             q["id"] = {"$ne": except_session_id}
         res = self.db["user_sessions"].update_many(q, {"$set": {"revoked": True}})
+        if not except_session_id:
+            self.db["user_devices"].delete_many({"user_id": user_id})
         return int(res.modified_count)
+
+    @staticmethod
+    def _doc_to_device(doc: Optional[dict]) -> Optional[SimpleNamespace]:
+        if not doc:
+            return None
+        return SimpleNamespace(
+            id=doc["id"],
+            user_id=doc["user_id"],
+            device_id_hash=doc["device_id_hash"],
+            label=doc.get("label", "Unknown device"),
+            approx_location=doc.get("approx_location"),
+            first_seen_at=_to_dt(doc.get("first_seen_at")) or _utc_now(),
+            last_login_at=_to_dt(doc.get("last_login_at")) or _utc_now(),
+            trusted=bool(doc.get("trusted", True)),
+        )
+
+    def upsert_device_on_login(
+        self,
+        user_id: int,
+        device_id_hash: str,
+        label: str,
+        approx_location: Optional[str] = None,
+        now: Optional[datetime] = None,
+    ) -> tuple[SimpleNamespace, bool, bool]:
+        ts = now or _utc_now()
+        existing = self.db["user_devices"].find_one(
+            {"user_id": user_id, "device_id_hash": device_id_hash}
+        )
+        if existing:
+            upd: dict[str, Any] = {"last_login_at": ts, "label": label[:200]}
+            if approx_location is not None:
+                upd["approx_location"] = approx_location[:120]
+            updated = self.db["user_devices"].find_one_and_update(
+                {"id": existing["id"]},
+                {"$set": upd},
+                return_document=ReturnDocument.AFTER,
+            )
+            return self._doc_to_device(updated), False, False
+
+        similar = self.db["user_devices"].find_one(
+            {"user_id": user_id, "label": label[:200]}
+        )
+        doc = {
+            "id": uuid.uuid4().hex,
+            "user_id": user_id,
+            "device_id_hash": device_id_hash,
+            "label": label[:200],
+            "approx_location": approx_location[:120] if approx_location else None,
+            "first_seen_at": ts,
+            "last_login_at": ts,
+            "trusted": True,
+        }
+        self.db["user_devices"].insert_one(doc)
+        return self._doc_to_device(doc), True, similar is not None
+
+    def list_user_devices(self, user_id: int) -> list[SimpleNamespace]:
+        cutoff = _utc_now() - timedelta(days=180)
+        self.db["user_devices"].delete_many({"user_id": user_id, "last_login_at": {"$lt": cutoff}})
+        docs = list(self.db["user_devices"].find({"user_id": user_id}).sort("last_login_at", -1))
+        return [self._doc_to_device(d) for d in docs]
+
+    def revoke_device(self, device_id: str, user_id: int) -> bool:
+        res = self.db["user_devices"].delete_one({"id": device_id, "user_id": user_id})
+        if res.deleted_count == 0:
+            return False
+        self.db["user_sessions"].update_many(
+            {"user_id": user_id, "device_id": device_id},
+            {"$set": {"revoked": True}},
+        )
+        return True
+
+    def revoke_other_devices(
+        self,
+        user_id: int,
+        current_device_id: Optional[str] = None,
+        except_session_id: Optional[str] = None,
+    ) -> int:
+        q_sess: dict[str, Any] = {"user_id": user_id, "revoked": {"$ne": True}}
+        if except_session_id:
+            q_sess["id"] = {"$ne": except_session_id}
+        if current_device_id:
+            q_sess["device_id"] = {"$ne": current_device_id}
+        res = self.db["user_sessions"].update_many(q_sess, {"$set": {"revoked": True}})
+        q_dev: dict[str, Any] = {"user_id": user_id}
+        if current_device_id:
+            q_dev["id"] = {"$ne": current_device_id}
+        self.db["user_devices"].delete_many(q_dev)
+        return int(res.modified_count)
+
+    def migrate_devices(self) -> None:
+        cutoff_30d = _utc_now() - timedelta(days=30)
+        self.db["user_sessions"].delete_many(
+            {"$or": [{"expires_at": {"$lt": cutoff_30d}}, {"revoked": True, "last_active_at": {"$lt": cutoff_30d}}]}
+        )
+        unlinked = list(
+            self.db["user_sessions"].find({"device_id": None, "revoked": {"$ne": True}})
+        )
+        grouped: dict[tuple[int, str], list[dict]] = {}
+        for s in unlinked:
+            grouped.setdefault((s["user_id"], s.get("device_info") or "Unknown device"), []).append(s)
+        for (uid, label), rows in grouped.items():
+            newest = max(rows, key=lambda r: _to_dt(r.get("created_at")) or _utc_now())
+            earliest = min(rows, key=lambda r: _to_dt(r.get("created_at")) or _utc_now())
+            existing_dev = self.db["user_devices"].find_one({"user_id": uid, "label": label[:200]})
+            if not existing_dev:
+                dev_id = uuid.uuid4().hex
+                self.db["user_devices"].insert_one(
+                    {
+                        "id": dev_id,
+                        "user_id": uid,
+                        "device_id_hash": f"migrated:{uuid.uuid4().hex}",
+                        "label": label[:200],
+                        "first_seen_at": earliest.get("created_at") or _utc_now(),
+                        "last_login_at": newest.get("created_at") or _utc_now(),
+                        "trusted": True,
+                    }
+                )
+            else:
+                dev_id = existing_dev["id"]
+            ids = [r["id"] for r in rows]
+            self.db["user_sessions"].update_many(
+                {"id": {"$in": ids}},
+                {"$set": {"device_id": dev_id}},
+            )
 
     def find_user_by_email_revert_token_hash(self, token_hash: str) -> Optional[SimpleNamespace]:
         doc = self.db["users"].find_one({"email_revert_token_hash": token_hash})

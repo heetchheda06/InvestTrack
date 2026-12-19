@@ -215,6 +215,12 @@ def _ensure_sqlite_columns():
             if "result" not in audit_cols:
                 conn.execute(text("ALTER TABLE audit_logs ADD COLUMN result VARCHAR(30) NOT NULL DEFAULT 'success'"))
 
+        sess_cols = {
+            row[1] for row in conn.execute(text("PRAGMA table_info(user_sessions)")).fetchall()
+        }
+        if sess_cols and "device_id" not in sess_cols:
+            conn.execute(text("ALTER TABLE user_sessions ADD COLUMN device_id VARCHAR(64)"))
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -242,6 +248,7 @@ async def lifespan(_app: FastAPI):
             st = SQLStore(db)
             st.migrate_removed_asset_types()
             st.migrate_family_profiles()
+            st.migrate_devices()
         finally:
             db.close()
     else:
@@ -254,6 +261,7 @@ async def lifespan(_app: FastAPI):
         mst = MongoStore()
         mst.migrate_removed_asset_types()
         mst.migrate_family_profiles()
+        mst.migrate_devices()
 
     startup_ms = round((time.perf_counter() - _boot_started) * 1000.0, 2)
     logger.info("InvestTrack startup complete in %.2f ms (RSS ~%.2f MB)", startup_ms, _get_memory_mb())

@@ -15,6 +15,8 @@ from ..security import (
     COOKIE_SAMESITE,
     COOKIE_SECURE,
     CSRF_COOKIE_NAME,
+    DEVICE_COOKIE_DAYS,
+    DEVICE_COOKIE_NAME,
     LOCKOUT_MINUTES,
     MAX_FAILED_ATTEMPTS,
     OTP_EXPIRY_MINUTES,
@@ -25,11 +27,14 @@ from ..security import (
     SESSION_MINUTES,
     build_totp_uri_and_qr,
     create_refresh_jwt,
+    create_revoke_all_email_token,
     create_session_token,
     create_step_token,
     decode_refresh_jwt,
+    decode_revoke_all_email_token,
     decode_session_token,
     decode_step_token,
+    format_ist_datetime,
     generate_otp,
     generate_recovery_codes,
     generate_totp_secret,
@@ -145,9 +150,29 @@ def _issue_session_cookies(
         raw_secret = secrets.token_urlsafe(32)
         device_info = parse_device_info(request.headers.get("user-agent") if request else None)
         ip_m = mask_ip(_client_key(request)) if request else "unknown"
-        existing_sessions = store.list_user_sessions(user_id)
-        is_new_device = not any(s.device_info == device_info for s in existing_sessions)
-        expires_at = _utc_now_naive() + timedelta(days=REFRESH_DAYS)
+        now = _utc_now_naive()
+
+        raw_device_id = request.cookies.get(DEVICE_COOKIE_NAME) if request else None
+        if not raw_device_id:
+            raw_device_id = secrets.token_urlsafe(32)
+        response.set_cookie(
+            key=DEVICE_COOKIE_NAME,
+            value=raw_device_id,
+            httponly=True,
+            secure=COOKIE_SECURE,
+            samesite=COOKIE_SAMESITE,
+            max_age=DEVICE_COOKIE_DAYS * 86400,
+            path="/",
+        )
+        dev_rec, is_new_device, similar_exists = store.upsert_device_on_login(
+            user_id=user_id,
+            device_id_hash=hash_token(raw_device_id),
+            label=device_info,
+            approx_location=None,
+            now=now,
+        )
+
+        expires_at = now + timedelta(days=REFRESH_DAYS)
         store.create_session(
             session_id=session_id,
             family_id=family_id,
@@ -156,6 +181,7 @@ def _issue_session_cookies(
             device_info=device_info,
             ip_masked=ip_m,
             expires_at=expires_at,
+            device_id=dev_rec.id,
         )
         refresh_jwt = create_refresh_jwt(user_id, session_id, family_id, raw_secret)
         response.set_cookie(
@@ -170,16 +196,36 @@ def _issue_session_cookies(
         store.add_audit_log(
             user_id,
             "login_success",
-            details=f"Signed in ({ip_m})",
+            details="Signed in",
             device_info=device_info,
             result="success",
         )
         if is_new_device and user is not None:
+            revoke_token = create_revoke_all_email_token(user.id)
+            backend_base = os.getenv("BACKEND_PUBLIC_URL", "").strip().rstrip("/")
+            if not backend_base and request is not None:
+                backend_base = str(request.base_url).rstrip("/")
+            revoke_line = (
+                f"This wasn't me — sign out everywhere immediately: {backend_base}/api/auth/sessions/revoke-all-from-email?token={revoke_token}"
+                if backend_base
+                else "This wasn't me? Open InvestTrack, go to Settings -> Security, click 'Sign out everywhere', and change your password and PIN right away."
+            )
+            similar_line = (
+                "\nIf this was you (for example, in a different browser, private window, or after clearing cookies), you can ignore this email.\n"
+                if similar_exists
+                else "\n"
+            )
+            details = (
+                "A new browser or device just signed in to your InvestTrack account."
+                f"{similar_line}"
+                f"{revoke_line}"
+            )
             send_security_alert_email(
                 user.email,
-                "New Device Login",
-                f"A new login to your InvestTrack account was detected from {ip_m}.",
+                "New device signed in",
+                details,
                 device_info=device_info,
+                user_id=user.id,
             )
 
     session_jwt = create_session_token(user_id, session_id=session_id)
@@ -1470,18 +1516,30 @@ def list_sessions(
     user=Depends(get_current_user),
     store=Depends(get_store),
 ):
-    current_sid = getattr(request.state, "session_id", None)
-    sessions = store.list_user_sessions(user.id)
+    current_did = getattr(request.state, "device_id", None)
+    devices = store.list_user_devices(user.id)
+    devices_sorted = sorted(
+        devices,
+        key=lambda d: (
+            0 if (current_did and d.id == current_did) else 1,
+            -(d.last_login_at.timestamp() if d.last_login_at else 0),
+        ),
+    )
     return [
         {
-            "id": s.id,
-            "device_info": s.device_info,
-            "ip_masked": s.ip_masked,
-            "created_at": s.created_at.isoformat() if s.created_at else None,
-            "last_active_at": s.last_active_at.isoformat() if s.last_active_at else None,
-            "is_current": s.id == current_sid,
+            "id": d.id,
+            "label": d.label,
+            "device_info": d.label,
+            "approx_location": d.approx_location,
+            "first_seen_at": d.first_seen_at.isoformat() if d.first_seen_at else None,
+            "first_seen_ist": format_ist_datetime(d.first_seen_at),
+            "last_login_at": d.last_login_at.isoformat() if d.last_login_at else None,
+            "last_login_ist": format_ist_datetime(d.last_login_at),
+            "last_active_at": d.last_login_at.isoformat() if d.last_login_at else None,
+            "is_current": bool(current_did and d.id == current_did),
+            "trusted": bool(d.trusted),
         }
-        for s in sessions
+        for d in devices_sorted
     ]
 
 
@@ -1494,17 +1552,20 @@ def revoke_single_session(
     store=Depends(get_store),
 ):
     verify_csrf(request)
-    if not store.revoke_session(session_id, user_id=user.id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
+    revoked_device = store.revoke_device(session_id, user_id=user.id)
+    revoked_sess = False if revoked_device else store.revoke_session(session_id, user_id=user.id)
+    if not revoked_device and not revoked_sess:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found.")
     current_sid = getattr(request.state, "session_id", None)
+    current_did = getattr(request.state, "device_id", None)
     store.add_audit_log(
         user.id,
-        "session_revoked",
+        "device_signed_out" if revoked_device else "session_revoked",
         target_id=session_id,
         device_info=parse_device_info(request.headers.get("user-agent")),
         result="success",
     )
-    if session_id == current_sid:
+    if session_id == current_did or session_id == current_sid:
         _clear_session_cookies(response)
     return {"revoked": True}
 
@@ -1519,17 +1580,58 @@ def revoke_all_sessions(
 ):
     verify_csrf(request)
     current_sid = getattr(request.state, "session_id", None) if keep_current else None
-    count = store.revoke_all_user_sessions(user.id, except_session_id=current_sid)
+    current_did = getattr(request.state, "device_id", None) if keep_current else None
+    count = store.revoke_other_devices(
+        user.id,
+        current_device_id=current_did,
+        except_session_id=current_sid,
+    )
     store.add_audit_log(
         user.id,
         "sessions_revoked_all",
-        details=f"Revoked {count} session(s)",
+        details=f"Signed out {count} session(s)",
         device_info=parse_device_info(request.headers.get("user-agent")),
         result="success",
     )
     if not keep_current:
         _clear_session_cookies(response)
     return {"revoked_count": count}
+
+
+@router.get("/sessions/revoke-all-from-email", response_class=HTMLResponse)
+def revoke_all_from_email(
+    token: str = Query(...),
+    store=Depends(get_store),
+):
+    user_id = decode_revoke_all_email_token(token)
+    if not user_id:
+        return HTMLResponse(
+            content=(
+                "<html><body style='font-family:system-ui;max-width:520px;margin:48px auto;padding:0 16px'>"
+                "<h2>Link expired or invalid</h2>"
+                "<p>This sign-out link is invalid or has expired. Please sign in to InvestTrack and use "
+                "<strong>Settings &rarr; Security &rarr; Sign out everywhere</strong>.</p>"
+                "</body></html>"
+            ),
+            status_code=400,
+        )
+    count = store.revoke_other_devices(user_id, current_device_id=None, except_session_id=None)
+    store.add_audit_log(
+        user_id,
+        "sessions_revoked_from_email",
+        details=f"Signed out everywhere via email link ({count} session(s))",
+        result="success",
+    )
+    return HTMLResponse(
+        content=(
+            "<html><body style='font-family:system-ui;max-width:520px;margin:48px auto;padding:0 16px'>"
+            "<h2>Signed out everywhere</h2>"
+            "<p>All devices have been signed out of your InvestTrack account. "
+            "Please sign in again and change your password and PIN right away.</p>"
+            "</body></html>"
+        ),
+        status_code=200,
+    )
 
 
 @router.post("/lock")

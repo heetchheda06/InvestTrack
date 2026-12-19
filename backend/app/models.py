@@ -269,6 +269,7 @@ class UserSession(Base):
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     refresh_token_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    device_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     device_info: Mapped[str] = mapped_column(String(200), nullable=False, default="Unknown device")
     ip_masked: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -279,6 +280,25 @@ class UserSession(Base):
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class UserDevice(Base):
+    __tablename__ = "user_devices"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    device_id_hash: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(200), nullable=False, default="Unknown device")
+    approx_location: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+    last_login_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+    trusted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
 class RecoveryCode(Base):

@@ -38,6 +38,8 @@ _ph = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
 SESSION_COOKIE_NAME = os.getenv("INVESTTRACK_SESSION_COOKIE", "investtrack_session")
 REFRESH_COOKIE_NAME = os.getenv("INVESTTRACK_REFRESH_COOKIE", "investtrack_refresh")
 CSRF_COOKIE_NAME = os.getenv("INVESTTRACK_CSRF_COOKIE", "investtrack_csrf")
+DEVICE_COOKIE_NAME = os.getenv("INVESTTRACK_DEVICE_COOKIE", "investtrack_device_id")
+DEVICE_COOKIE_DAYS = 365
 PROFILE_UNLOCK_COOKIE_NAME = "investtrack_profile_unlocks"
 COOKIE_SECURE = os.getenv("INVESTTRACK_COOKIE_SECURE", "false").lower() == "true"
 COOKIE_SAMESITE = os.getenv("INVESTTRACK_COOKIE_SAMESITE", "none" if COOKIE_SECURE else "strict")
@@ -274,6 +276,36 @@ def decode_session_token(token: str) -> Optional[dict[str, Any]]:
         return None
 
 
+def format_ist_datetime(dt: Optional[datetime]) -> Optional[str]:
+    """Format a UTC (naive or aware) datetime into IST: '19-Dec-2026, 11:33 AM IST'."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(_IST).strftime("%d-%b-%Y, %I:%M %p IST")
+
+
+def create_revoke_all_email_token(user_id: int) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(user_id),
+        "step": "revoke_all_email",
+        "iat": now,
+        "exp": now + timedelta(hours=24),
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def decode_revoke_all_email_token(token: str) -> Optional[int]:
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        if payload.get("step") != "revoke_all_email" or not payload.get("sub"):
+            return None
+        return int(payload["sub"])
+    except (jwt.InvalidTokenError, ValueError, TypeError):
+        return None
+
+
 def get_current_user(
     request: Request, store=Depends(get_store)
 ):
@@ -298,6 +330,7 @@ def get_current_user(
                 detail="You've been signed out for safety. Please sign in again.",
             )
         request.state.session_id = sid
+        request.state.device_id = getattr(sess, "device_id", None)
     user = store.get_user_by_id(int(payload["sub"]))
     if not user:
         raise HTTPException(
@@ -432,7 +465,7 @@ def send_otp_email(to_email: str, otp: str, purpose: str) -> None:
 
     smtp_user = os.getenv("SMTP_USER", "").strip()
     smtp_from = os.getenv("SMTP_FROM", smtp_user or "noreply@investtrack.local")
-    ist_now = datetime.now(_IST).strftime("%Y-%m-%d %H:%M:%S IST")
+    ist_now = datetime.now(_IST).strftime("%d-%b-%Y, %I:%M %p IST")
 
     msg = EmailMessage()
     msg["Subject"] = "Your InvestTrack verification code"
@@ -483,7 +516,7 @@ def send_security_alert_email(
 
     smtp_user = os.getenv("SMTP_USER", "").strip()
     smtp_from = os.getenv("SMTP_FROM", smtp_user or "noreply@investtrack.local")
-    ist_now = datetime.now(_IST).strftime("%Y-%m-%d %H:%M:%S IST")
+    ist_now = datetime.now(_IST).strftime("%d-%b-%Y, %I:%M %p IST")
 
     msg = EmailMessage()
     msg["Subject"] = f"InvestTrack Alert: {event_title}"
