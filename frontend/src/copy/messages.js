@@ -37,11 +37,6 @@ export const COPY = {
     appPasswordSetupTitle: "Create your app password",
     appPasswordSetupSub:
       "Extra protection for your money records. Used to unlock the app and protect saved copies.",
-    twoFactorTitle: "Extra security code",
-    twoFactorSub:
-      "Enter the 6-digit code from your phone app, or one of your backup codes.",
-    twoFactorLabel: "Security code or backup code",
-    twoFactorPlaceholder: "123456 or XXXX-XXXX",
     sendCode: "Send code",
     resendCode: "Resend code",
     codeLabel: "6-digit verification code or backup code",
