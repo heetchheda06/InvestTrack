@@ -48,6 +48,7 @@ def client_and_db(tmp_path):
                 "email": "export@example.com",
                 "username": "exporttester",
                 "password": pw,
+                "date_of_birth": "2000-01-01",
             },
         ).json()
         s2 = c.post(
@@ -77,24 +78,34 @@ def test_export_empty_account_and_auth_and_pdf(client_and_db):
     )
     assert bad.status_code == 401
 
-    # Empty account (0 investments) exports valid xlsx
+    # Empty account (0 investments) exports AES-encrypted xlsx
     ok = client.post(
         "/api/data/export-all",
         json={"format": "xlsx", "account_password": pw},
     )
     assert ok.status_code == 200
-    wb = openpyxl.load_workbook(io.BytesIO(ok.content))
+    import msoffcrypto
+    dec_buf = io.BytesIO()
+    off = msoffcrypto.OfficeFile(io.BytesIO(ok.content))
+    off.load_key(password="exporttester01012000")
+    off.decrypt(dec_buf)
+    dec_buf.seek(0)
+    wb = openpyxl.load_workbook(dec_buf)
     assert "Summary" in wb.sheetnames
     assert "All Investments" in wb.sheetnames
     assert "About this file" in wb.sheetnames
 
-    # PDF summary exports valid %PDF
+    # PDF summary exports encrypted %PDF
     pdf_res = client.post(
         "/api/data/export-all",
         json={"format": "pdf", "account_password": pw},
     )
     assert pdf_res.status_code == 200
     assert pdf_res.content[:4] == b"%PDF"
+    from pypdf import PdfReader
+    reader = PdfReader(io.BytesIO(pdf_res.content))
+    assert reader.is_encrypted
+    assert reader.decrypt("exporttester01012000") > 0
 
 
 def test_export_all_sheets_formatting_masking_family_and_password(client_and_db, monkeypatch):
@@ -211,7 +222,13 @@ def test_export_all_sheets_formatting_masking_family_and_password(client_and_db,
     assert res.status_code == 200
     assert res.headers.get("X-Skipped-Locked") == "Spouse"
 
-    wb = openpyxl.load_workbook(io.BytesIO(res.content))
+    import msoffcrypto
+    dec_xlsx = io.BytesIO()
+    off = msoffcrypto.OfficeFile(io.BytesIO(res.content))
+    off.load_key(password="exporttester01012000")
+    off.decrypt(dec_xlsx)
+    dec_xlsx.seek(0)
+    wb = openpyxl.load_workbook(dec_xlsx)
     expected_sheets = [
         "Summary",
         "All Investments",
@@ -249,19 +266,19 @@ def test_export_all_sheets_formatting_masking_family_and_password(client_and_db,
     assert ws_tx.cell(row=2, column=1).number_format == DATE_FORMAT
     assert ws_tx.cell(row=2, column=8).number_format == INR_FORMAT
 
-    # Check masked export + password-protected CSV ZIP
+    # Check masked export + AES-256 password-protected CSV ZIP
     csv_res = client.post(
         "/api/data/export-all",
         json={
             "format": "csv",
             "mask_numbers": True,
-            "file_password": "zipSecret99",
             "account_password": pw,
         },
     )
     assert csv_res.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(csv_res.content)) as zf:
-        lic_csv = zf.read("LIC_Insurance.csv", pwd=b"zipSecret99").decode("utf-8-sig")
+    import pyzipper
+    with pyzipper.AESZipFile(io.BytesIO(csv_res.content)) as zf:
+        lic_csv = zf.read("LIC_Insurance.csv", pwd=b"exporttester01012000").decode("utf-8-sig")
         assert "XXXX6655" in lic_csv
         assert "00776655" not in lic_csv
 

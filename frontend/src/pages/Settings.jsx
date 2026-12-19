@@ -109,8 +109,22 @@ export default function Settings({ user, onUserUpdated }) {
   const activeTab = VALID_TABS.has(tab) ? tab : isMobile ? "" : "profile";
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Sign-in methods
+  // Sign-in methods & Profile
   const [providerBusy, setProviderBusy] = useState(false);
+  const [profName, setProfName] = useState(user?.name || "");
+  const [profUsername, setProfUsername] = useState(user?.username || "");
+  const [profDob, setProfDob] = useState(user?.date_of_birth || "");
+  const [useSecretWord, setUseSecretWord] = useState(false);
+  const [profSecretWord, setProfSecretWord] = useState("");
+  const [profClearSecret, setProfClearSecret] = useState(false);
+  const [profConfirmSecret, setProfConfirmSecret] = useState("");
+  const [profSaving, setProfSaving] = useState(false);
+
+  useEffect(() => {
+    setProfName(user?.name || "");
+    setProfUsername(user?.username || "");
+    setProfDob(user?.date_of_birth || "");
+  }, [user]);
 
   // Change password
   const [curPw, setCurPw] = useState("");
@@ -174,6 +188,48 @@ export default function Settings({ user, onUserUpdated }) {
 
   const selectTab = (id) => {
     navigate(id ? `/settings/${id}` : "/settings");
+  };
+
+  const needsProfReauth =
+    profUsername.trim().toLowerCase() !== (user?.username || "").toLowerCase() ||
+    (profDob || "") !== (user?.date_of_birth || "") ||
+    (useSecretWord && profSecretWord.trim() !== "") ||
+    profClearSecret;
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    if (needsProfReauth && !profConfirmSecret) {
+      showToast("Please enter your password or PIN to confirm this change.", "error");
+      return;
+    }
+    setProfSaving(true);
+    try {
+      const payload = {
+        name: profName.trim() || undefined,
+        username: profUsername.trim() || undefined,
+        date_of_birth: profDob || null,
+        secret_word: useSecretWord && profSecretWord.trim() ? profSecretWord.trim() : null,
+        clear_secret_word: profClearSecret,
+      };
+      if (needsProfReauth) {
+        if (/^\d{4,6}$/.test(profConfirmSecret)) {
+          payload.current_pin = profConfirmSecret;
+        } else {
+          payload.current_password = profConfirmSecret;
+        }
+      }
+      const res = await api.updateUserProfile(payload);
+      onUserUpdated?.(res.user);
+      setProfSecretWord("");
+      setUseSecretWord(false);
+      setProfClearSecret(false);
+      setProfConfirmSecret("");
+      showToast("Profile updated.");
+    } catch (err) {
+      showToast(formatApiError(err), "error");
+    } finally {
+      setProfSaving(false);
+    }
   };
 
   const handleChangePassword = async (e) => {
@@ -346,20 +402,117 @@ export default function Settings({ user, onUserUpdated }) {
                     <span>Your Account</span>
                     <User size={16} className="text-muted" />
                   </div>
-                  <div className="form-grid">
+                  <form onSubmit={handleSaveProfile} className="auth-form">
+                    <div className="form-grid">
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="prof-name">Name</label>
+                        <input
+                          id="prof-name"
+                          className="input"
+                          value={profName}
+                          onChange={(e) => setProfName(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="prof-email">Email</label>
+                        <input
+                          id="prof-email"
+                          className="input"
+                          value={user?.email || ""}
+                          disabled
+                        />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="prof-username">Username</label>
+                        <input
+                          id="prof-username"
+                          className="input"
+                          value={profUsername}
+                          onChange={(e) => setProfUsername(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="prof-dob">Date of birth</label>
+                        <input
+                          id="prof-dob"
+                          type="date"
+                          className="input"
+                          min="1900-01-01"
+                          max={new Date().toISOString().slice(0, 10)}
+                          value={profDob}
+                          onChange={(e) => setProfDob(e.target.value)}
+                        />
+                        <span className="text-muted" style={{ fontSize: "0.76rem" }}>
+                          Used to protect the files you download. Only you can see it.
+                        </span>
+                      </div>
+                    </div>
+
+                    <div style={{ borderTop: "1px solid var(--border)", paddingTop: "0.85rem", marginTop: "0.35rem", display: "grid", gap: "0.65rem" }}>
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: "0.88rem", fontWeight: 500 }}>
+                        <input
+                          type="checkbox"
+                          checked={useSecretWord}
+                          onChange={(e) => {
+                            setUseSecretWord(e.target.checked);
+                            if (e.target.checked) setProfClearSecret(false);
+                          }}
+                        />
+                        {user?.has_secret_word ? "Change secret word for downloads" : "Add a secret word for downloads (optional)"}
+                      </label>
+                      {user?.has_secret_word && !useSecretWord && (
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                          <span className="text-muted" style={{ fontSize: "0.8rem" }}>
+                            A secret word is currently set (never shown again).
+                          </span>
+                          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.8rem", cursor: "pointer" }}>
+                            <input
+                              type="checkbox"
+                              checked={profClearSecret}
+                              onChange={(e) => setProfClearSecret(e.target.checked)}
+                            />
+                            Remove secret word
+                          </label>
+                        </div>
+                      )}
+                      {useSecretWord && (
+                        <div className="form-group">
+                          <label className="form-label">New secret word</label>
+                          <PasswordInput
+                            value={profSecretWord}
+                            onChange={setProfSecretWord}
+                            placeholder="Added between username and date of birth"
+                            autoComplete="new-password"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {needsProfReauth && (
+                      <div style={{ display: "grid", gap: "0.65rem", padding: "0.75rem", borderRadius: "var(--radius-sm)", background: "var(--warn-soft)", border: "1px solid var(--warn)" }}>
+                        <div style={{ fontSize: "0.82rem" }}>
+                          This changes the password of files you download from now on. Older files keep their old password.
+                        </div>
+                        <div className="form-group" style={{ marginBottom: 0 }}>
+                          <label className="form-label">Confirm with your password or PIN *</label>
+                          <PasswordInput
+                            value={profConfirmSecret}
+                            onChange={setProfConfirmSecret}
+                            placeholder="Enter password or 4–6 digit PIN"
+                            autoComplete="current-password"
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     <div>
-                      <div className="kpi-label">Name</div>
-                      <div style={{ fontWeight: 600, marginTop: 4 }}>{user?.name || "—"}</div>
+                      <button type="submit" className="btn btn-primary" disabled={profSaving}>
+                        {profSaving ? "Saving..." : "Save profile"}
+                      </button>
                     </div>
-                    <div>
-                      <div className="kpi-label">Username</div>
-                      <div style={{ fontWeight: 600, marginTop: 4 }}>{user?.username || "—"}</div>
-                    </div>
-                    <div className="form-group full">
-                      <div className="kpi-label">Email</div>
-                      <div style={{ fontWeight: 600, marginTop: 4 }}>{user?.email || "—"}</div>
-                    </div>
-                  </div>
+                  </form>
                 </div>
 
                 <div className="card">

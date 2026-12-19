@@ -110,8 +110,9 @@ def test_lic_and_other_fallback_to_invested():
         make_tx(id=2, type="premium", date=date(2025, 1, 1), amount=25000.0),
     ]
     m1 = calculate_investment_metrics(inv_no_manual, txs, as_of_date=date(2025, 6, 1))
-    assert m1.current_value == 50000.0
-    assert m1.total_pnl == 0.0
+    assert m1.current_value is None
+    assert m1.total_pnl is None
+    assert m1.total_invested == 50000.0
 
     inv_manual = make_inv(id=4, asset_type="lic", current_value=56000.0)
     m2 = calculate_investment_metrics(inv_manual, txs, as_of_date=date(2025, 6, 1))
@@ -173,7 +174,9 @@ def test_portfolio_summary_and_alerts():
 
     summary = calculate_portfolio_summary([stock, fd, lic], as_of_date=today)
     assert summary["summary"]["investment_count"] == 3
-    assert summary["summary"]["total_invested"] == 165000.0
+    assert summary["summary"]["total_invested"] == 135000.0
+    summary_with_ins = calculate_portfolio_summary([stock, fd, lic], as_of_date=today, include_insurance_in_invested=True)
+    assert summary_with_ins["summary"]["total_invested"] == 165000.0
     assert len(summary["top_gainers"]) == 2
     assert summary["top_gainers"][0]["name"] == "HDFC FD"
     assert summary["top_gainers"][1]["name"] == "TCS"

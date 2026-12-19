@@ -4,7 +4,6 @@ import csv
 import io
 import os
 import re
-import struct
 import zipfile
 import zlib
 from datetime import date, datetime, timedelta, timezone
@@ -238,8 +237,39 @@ def _zipcrypto_encrypt_bytes(raw_bytes: bytes, password: str) -> bytes:
     return bytes(out)
 
 
+def build_user_export_password(
+    username: str,
+    date_of_birth: str | date,
+    secret_word: Optional[str] = None,
+) -> str:
+    """Build deterministic file password: normalized username + optional secret word + DDMMYYYY."""
+    norm_user = "".join((username or "").strip().lower().split())
+    if not norm_user:
+        raise ValueError("Username is required to build file password.")
+    if isinstance(date_of_birth, datetime):
+        dob_d = date_of_birth.date()
+    elif isinstance(date_of_birth, date):
+        dob_d = date_of_birth
+    else:
+        dob_d = date.fromisoformat(str(date_of_birth).strip()[:10])
+    ddmmyyyy = dob_d.strftime("%d%m%Y")
+    norm_secret = "".join((secret_word or "").strip().split())
+    return f"{norm_user}{norm_secret}{ddmmyyyy}"
+
+
+def encrypt_excel_bytes(xlsx_bytes: bytes, password: str) -> bytes:
+    """Encrypt an .xlsx workbook with Office-compatible AES encryption via msoffcrypto-tool."""
+    import msoffcrypto
+
+    in_buf = io.BytesIO(xlsx_bytes)
+    out_buf = io.BytesIO()
+    office_file = msoffcrypto.OfficeFile(in_buf)
+    office_file.encrypt(password, out_buf)
+    return out_buf.getvalue()
+
+
 def build_encrypted_zip(entries: dict[str, bytes], password: Optional[str] = None) -> bytes:
-    """Build a ZIP archive in memory; if password is given, encrypt every entry with standard ZipCrypto."""
+    """Build a ZIP archive in memory; if password is given, encrypt every entry with AES-256 via pyzipper."""
     if not password:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -247,78 +277,20 @@ def build_encrypted_zip(entries: dict[str, bytes], password: Optional[str] = Non
                 zf.writestr(name, content)
         return buf.getvalue()
 
-    # Build standard PKZIP structure with ZipCrypto (flag bit 0 = encrypted)
-    out = io.BytesIO()
-    central_dir = []
-    now = datetime.now(IST)
-    dos_time = (now.hour << 11) | (now.minute << 5) | (now.second // 2)
-    dos_date = ((max(1980, now.year) - 1980) << 9) | (now.month << 5) | now.day
+    import pyzipper
 
-    for name, raw in entries.items():
-        name_bytes = name.encode("utf-8")
-        crc = zlib.crc32(raw) & 0xFFFFFFFF
-        encrypted = _zipcrypto_encrypt_bytes(raw, password)
-        offset = out.tell()
-        # Local file header (method 0 = stored, flags = 0x01 encrypted + 0x0800 UTF-8)
-        flags = 0x0001 | 0x0800
-        local_hdr = struct.pack(
-            "<IHHHHHIIIHH",
-            0x04034B50,
-            20,
-            flags,
-            0,
-            dos_time,
-            dos_date,
-            crc,
-            len(encrypted),
-            len(raw),
-            len(name_bytes),
-            0,
-        )
-        out.write(local_hdr)
-        out.write(name_bytes)
-        out.write(encrypted)
-
-        cd_hdr = struct.pack(
-            "<IHHHHHHIIIHHHHHII",
-            0x02014B50,
-            20,
-            20,
-            flags,
-            0,
-            dos_time,
-            dos_date,
-            crc,
-            len(encrypted),
-            len(raw),
-            len(name_bytes),
-            0,
-            0,
-            0,
-            0,
-            0,
-            offset,
-        )
-        central_dir.append((cd_hdr, name_bytes))
-
-    cd_offset = out.tell()
-    for cd_hdr, name_bytes in central_dir:
-        out.write(cd_hdr)
-        out.write(name_bytes)
-    cd_size = out.tell() - cd_offset
-    eocd = struct.pack(
-        "<IHHHHIIH",
-        0x06054B50,
-        0,
-        0,
-        len(central_dir),
-        len(central_dir),
-        cd_size,
-        cd_offset,
-        0,
-    )
-    out.write(eocd)
-    return out.getvalue()
+    buf = io.BytesIO()
+    with pyzipper.AESZipFile(
+        buf,
+        "w",
+        compression=pyzipper.ZIP_DEFLATED,
+        encryption=pyzipper.WZ_AES,
+    ) as zf:
+        zf.setpassword(password.encode("utf-8"))
+        zf.setencryption(pyzipper.WZ_AES, nbits=256)
+        for name, content in entries.items():
+            zf.writestr(name, content)
+    return buf.getvalue()
 
 
 def collect_export_dataset(
@@ -798,7 +770,7 @@ def build_excel_bytes(
     wb.save(buf)
     xlsx_bytes = buf.getvalue()
     if file_password:
-        return build_encrypted_zip({filename_for_zip: xlsx_bytes}, password=file_password)
+        return encrypt_excel_bytes(xlsx_bytes, file_password)
     return xlsx_bytes
 
 
@@ -881,8 +853,13 @@ def _fmt_inr_plain(val: Any) -> str:
     return f"Rs {float(val):,.2f}"
 
 
-def build_pdf_summary_bytes(dataset: dict[str, Any], *, member_label: str) -> bytes:
-    """Lightweight 1-3 page PDF report generated via PyMuPDF."""
+def build_pdf_summary_bytes(
+    dataset: dict[str, Any],
+    *,
+    member_label: str,
+    file_password: Optional[str] = None,
+) -> bytes:
+    """Lightweight 1-3 page PDF report generated via PyMuPDF, encrypted with AES-256 via pypdf."""
     import pymupdf
 
     doc = pymupdf.open()
@@ -954,4 +931,20 @@ def build_pdf_summary_bytes(dataset: dict[str, Any], *, member_label: str) -> by
     )
     pdf_bytes = doc.tobytes()
     doc.close()
+    if file_password:
+        import secrets
+        from pypdf import PdfReader, PdfWriter
+
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        writer = PdfWriter()
+        writer.append(reader)
+        writer.encrypt(
+            user_password=file_password,
+            owner_password=secrets.token_urlsafe(16),
+            algorithm="AES-256",
+            permissions_flag=0,
+        )
+        out = io.BytesIO()
+        writer.write(out)
+        return out.getvalue()
     return pdf_bytes

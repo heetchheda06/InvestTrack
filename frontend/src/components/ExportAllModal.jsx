@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Download, Lock, X } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { AlertTriangle, Download, HelpCircle, Lock, X } from "lucide-react";
 import { api } from "../api/client";
 import { useProfiles } from "../context/ProfileContext";
 import { ASSET_TYPES } from "../utils/format";
@@ -8,6 +9,7 @@ import { PasswordInput } from "./AuthWidgets";
 import { useToast } from "./ToastContext";
 
 export default function ExportAllModal({ open, onClose }) {
+  const navigate = useNavigate();
   const { showToast } = useToast();
   const { profiles, activeProfile } = useProfiles();
 
@@ -20,38 +22,46 @@ export default function ExportAllModal({ open, onClose }) {
   const [includeSummary, setIncludeSummary] = useState(true);
   const [includeClosed, setIncludeClosed] = useState(true);
   const [maskNumbers, setMaskNumbers] = useState(true);
-  const [protectWithPassword, setProtectWithPassword] = useState(false);
-  const [filePassword, setFilePassword] = useState("");
   const [accountPassword, setAccountPassword] = useState("");
   const [profilePin, setProfilePin] = useState("");
   const [loading, setLoading] = useState(false);
   const [slowNotice, setSlowNotice] = useState(false);
   const [error, setError] = useState("");
+  const [userMeta, setUserMeta] = useState({ loaded: false, hasDob: true, hasUsername: true, hasSecretWord: false });
+  const [showFormatHelp, setShowFormatHelp] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setError("");
     setAccountPassword("");
     setProfilePin("");
-    setFilePassword("");
-    setProtectWithPassword(false);
     setSlowNotice(false);
+    setShowFormatHelp(false);
+    api
+      .getAuthMe()
+      .then((res) => {
+        const u = res?.user;
+        setUserMeta({
+          loaded: true,
+          hasDob: Boolean(u?.has_date_of_birth),
+          hasUsername: Boolean(u?.username),
+          hasSecretWord: Boolean(u?.has_secret_word),
+        });
+      })
+      .catch(() => {});
   }, [open]);
 
   if (!open) return null;
 
   const lockedCount = (profiles || []).filter((p) => p.is_locked).length;
-  const canPasswordProtect = format === "xlsx" || format === "csv";
+  const missingCreds = userMeta.loaded && (!userMeta.hasDob || !userMeta.hasUsername);
 
   const handleDownload = async (e) => {
     e.preventDefault();
     setError("");
+    if (missingCreds) return;
     if (!accountPassword) {
-      setError("Please enter your password to confirm.");
-      return;
-    }
-    if (canPasswordProtect && protectWithPassword && filePassword.trim().length < 4) {
-      setError("Please choose a file password with at least 4 characters.");
+      setError("Please enter your password or PIN to confirm.");
       return;
     }
 
@@ -71,16 +81,14 @@ export default function ExportAllModal({ open, onClose }) {
         mask_numbers: maskNumbers,
         account_password: accountPassword,
         profile_pin: profilePin || null,
-        file_password:
-          canPasswordProtect && protectWithPassword ? filePassword.trim() : null,
       });
       if (res?.skippedLocked) {
         showToast(
-          `Downloaded ${res.filename}. Skipped locked member(s): ${res.skippedLocked}`,
+          `Your file is ready. It opens with your username and date of birth password. Skipped locked member(s): ${res.skippedLocked}`,
           "info"
         );
       } else {
-        showToast(`Downloaded ${res.filename}`);
+        showToast("Your file is ready. It opens with your username and date of birth password.");
       }
       onClose();
     } catch (err) {
@@ -237,54 +245,95 @@ export default function ExportAllModal({ open, onClose }) {
                 </label>
               </div>
 
-              {canPasswordProtect && (
-                <div className="form-group full">
-                  <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: "0.88rem" }}>
-                    <input
-                      type="checkbox"
-                      checked={protectWithPassword}
-                      onChange={(e) => setProtectWithPassword(e.target.checked)}
-                    />
-                    <Lock size={14} /> Protect with a password
-                  </label>
-                  {protectWithPassword && (
-                    <div style={{ marginTop: "0.5rem" }}>
-                      <PasswordInput
-                        value={filePassword}
-                        onChange={setFilePassword}
-                        placeholder="Choose a password for this file (not stored)"
-                        autoComplete="new-password"
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {(!canPasswordProtect || !protectWithPassword) && (
+              {missingCreds ? (
                 <div
                   className="form-group full"
                   style={{
-                    padding: "0.65rem 0.85rem",
+                    padding: "0.75rem 0.9rem",
                     borderRadius: "var(--radius-sm)",
-                    background: "rgba(245, 158, 11, 0.12)",
-                    border: "1px solid rgba(245, 158, 11, 0.35)",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "0.5rem",
+                    background: "var(--warn-soft)",
+                    border: "1px solid var(--warn)",
+                    display: "grid",
+                    gap: "0.55rem",
+                    fontSize: "0.84rem",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", fontWeight: 600 }}>
+                    <AlertTriangle size={15} style={{ color: "var(--warn)", flexShrink: 0 }} />
+                    <span>
+                      {!userMeta.hasDob
+                        ? "Add your date of birth to protect your download."
+                        : "Add a username in Profile to protect your download."}
+                    </span>
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        onClose();
+                        navigate("/settings/profile");
+                      }}
+                    >
+                      {!userMeta.hasDob
+                        ? "Add your date of birth to protect your download"
+                        : "Go to Profile"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className="form-group full"
+                  style={{
+                    padding: "0.75rem 0.9rem",
+                    borderRadius: "var(--radius-sm)",
+                    background: "var(--primary-soft)",
+                    border: "1px solid var(--primary)",
+                    display: "grid",
+                    gap: "0.45rem",
                     fontSize: "0.82rem",
                   }}
                 >
-                  <AlertTriangle size={15} style={{ color: "var(--warn)", flexShrink: 0 }} />
-                  <span>This file isn&apos;t protected. Keep it somewhere safe.</span>
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: "0.5rem" }}>
+                    <Lock size={15} style={{ color: "var(--primary-soft-text, var(--primary))", flexShrink: 0, marginTop: 2 }} />
+                    <span>
+                      This file is locked with a password: your username followed by your date of birth (DDMMYYYY). Example: <code>heet01012000</code>.
+                    </span>
+                  </div>
+                  {format === "csv" && (
+                    <div className="text-muted">
+                      Open with 7-Zip or WinRAR on Windows. The built-in Windows extractor can&apos;t open protected zips.
+                    </div>
+                  )}
+                  {format === "xlsx" && (
+                    <div className="text-muted">
+                      Open it in Microsoft Excel, or in WPS Office or Numbers on a phone.
+                    </div>
+                  )}
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: "0 0.25rem", minHeight: 28 }}
+                      onClick={() => setShowFormatHelp((v) => !v)}
+                    >
+                      <HelpCircle size={13} /> Forgot the format?
+                    </button>
+                    {showFormatHelp && (
+                      <div className="text-muted" style={{ marginTop: "0.35rem", lineHeight: 1.5 }}>
+                        Rule: normalized username (trimmed, lowercase, spaces removed){userMeta.hasSecretWord ? " + your secret word" : ""} + date of birth as DDMMYYYY (zero-padded). Older files keep the password that was active when you downloaded them.
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
               <div className="form-group full">
-                <label className="form-label">Confirm your InvestTrack password *</label>
+                <label className="form-label">Confirm your InvestTrack password or PIN *</label>
                 <PasswordInput
                   value={accountPassword}
                   onChange={setAccountPassword}
-                  placeholder="Enter your password to download"
+                  placeholder="Enter your password or PIN to download"
                   autoComplete="current-password"
                 />
               </div>
@@ -310,7 +359,7 @@ export default function ExportAllModal({ open, onClose }) {
             <button type="button" className="btn btn-secondary" onClick={onClose}>
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary" disabled={loading}>
+            <button type="submit" className="btn btn-primary" disabled={loading || missingCreds}>
               <Download size={15} />{" "}
               {loading ? (slowNotice ? "Preparing your file..." : "Downloading...") : "Download"}
             </button>

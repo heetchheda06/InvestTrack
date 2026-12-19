@@ -10,9 +10,11 @@ from pydantic import BaseModel, Field, ValidationError
 
 from ..export_engine import (
     build_csv_zip_bytes,
+    build_encrypted_zip,
     build_excel_bytes,
     build_export_filename,
     build_pdf_summary_bytes,
+    build_user_export_password,
     collect_export_dataset,
 )
 from ..models import ASSET_TYPES, TRANSACTION_TYPES
@@ -533,7 +535,17 @@ def export_all_user_data(
     user=Depends(get_current_user),
     store=Depends(get_store),
 ):
-    """Export all data owned by the authenticated user across unlocked profiles as JSON."""
+    """Export all data owned by the authenticated user across unlocked profiles as an AES-256 encrypted zip."""
+    if not getattr(user, "username", None) or not str(user.username).strip():
+        raise HTTPException(status_code=400, detail="Add a username in Profile to protect your download.")
+    dob_val = getattr(user, "date_of_birth_enc", None)
+    if not dob_val:
+        raise HTTPException(status_code=400, detail="Add your date of birth in Profile to protect your download.")
+    file_pw = build_user_export_password(
+        user.username,
+        dob_val,
+        getattr(user, "export_secret_word_enc", None),
+    )
     profiles = store.list_profiles(user.id)
     unlocked = get_unlocked_profile_ids(request, user.id)
     export_profiles = []
@@ -579,11 +591,15 @@ def export_all_user_data(
         "account": {"name": user.name, "email": user.email, "username": user.username},
         "profiles": export_profiles,
     }
+    zip_bytes = build_encrypted_zip(
+        {f"investtrack_export_{date.today().isoformat()}.json": json.dumps(payload, indent=2).encode("utf-8")},
+        password=file_pw,
+    )
     return Response(
-        content=json.dumps(payload, indent=2),
-        media_type="application/json",
+        content=zip_bytes,
+        media_type="application/zip",
         headers={
-            "Content-Disposition": f'attachment; filename="investtrack_export_{date.today().isoformat()}.json"'
+            "Content-Disposition": f'attachment; filename="investtrack_export_{date.today().isoformat()}.zip"'
         },
     )
 
@@ -630,10 +646,24 @@ def export_all_investments(
     if req.category != "all" and req.category not in ASSET_TYPES:
         raise HTTPException(status_code=400, detail="Unsupported investment category.")
 
-    if not user.password_hash or not verify_secret(req.account_password, user.password_hash):
+    if not getattr(user, "username", None) or not str(user.username).strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Add a username in Profile to protect your download.",
+        )
+    dob_val = getattr(user, "date_of_birth_enc", None)
+    if not dob_val:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Add your date of birth in Profile to protect your download.",
+        )
+
+    pw_ok = bool(user.password_hash and verify_secret(req.account_password, user.password_hash))
+    pin_ok = bool(user.pin_hash and verify_secret(req.account_password, user.pin_hash))
+    if not (pw_ok or pin_ok):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect password.",
+            detail="Incorrect password or PIN.",
         )
 
     unlocked = get_unlocked_profile_ids(request, user.id)
@@ -682,7 +712,11 @@ def export_all_investments(
         include_insurance_in_invested=bool(getattr(user, "include_insurance_in_invested", False)),
     )
 
-    file_pw = req.file_password.strip() if req.file_password and req.file_password.strip() else None
+    file_pw = build_user_export_password(
+        user.username,
+        dob_val,
+        getattr(user, "export_secret_word_enc", None),
+    )
     if req.format == "xlsx":
         raw_xlsx_name = build_export_filename(member_label, "xlsx", dataset["generated_at_ist"])
         out_bytes = build_excel_bytes(
@@ -696,12 +730,8 @@ def export_all_investments(
             file_password=file_pw,
             filename_for_zip=raw_xlsx_name,
         )
-        if file_pw:
-            filename = build_export_filename(member_label, "xlsx.zip", dataset["generated_at_ist"])
-            media_type = "application/zip"
-        else:
-            filename = raw_xlsx_name
-            media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        filename = raw_xlsx_name
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     elif req.format == "csv":
         out_bytes = build_csv_zip_bytes(
             dataset,
@@ -715,7 +745,11 @@ def export_all_investments(
         filename = build_export_filename(member_label, "zip", dataset["generated_at_ist"])
         media_type = "application/zip"
     else:
-        out_bytes = build_pdf_summary_bytes(dataset, member_label=member_display)
+        out_bytes = build_pdf_summary_bytes(
+            dataset,
+            member_label=member_display,
+            file_password=file_pw,
+        )
         filename = build_export_filename(member_label, "pdf", dataset["generated_at_ist"])
         media_type = "application/pdf"
 
@@ -730,7 +764,10 @@ def export_all_investments(
     send_security_alert_email(
         user.email,
         "Your investment data was downloaded",
-        f"Your InvestTrack investment data ({req.format.upper()}) was downloaded.",
+        (
+            f"Your InvestTrack investment data ({req.format.upper()}) was downloaded. "
+            "Your file is locked with your username followed by your date of birth (DDMMYYYY)."
+        ),
         device_info=dev,
     )
 

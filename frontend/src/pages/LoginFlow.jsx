@@ -51,6 +51,7 @@ export default function LoginFlow({
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
+  const [dateOfBirth, setDateOfBirth] = useState("");
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState([]);
@@ -186,6 +187,7 @@ export default function LoginFlow({
         email,
         username,
         password,
+        date_of_birth: dateOfBirth || null,
         turnstile_token: turnstileToken || undefined,
         website: honeypot,
         form_started_at: formStartedAt,
@@ -607,8 +609,23 @@ export default function LoginFlow({
                 required
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="e.g. alex"
+                placeholder="e.g. alexj"
               />
+            </div>
+            <div className="form-group">
+              <label className="form-label" htmlFor="setup-dob">Date of birth (optional)</label>
+              <input
+                id="setup-dob"
+                type="date"
+                className="input"
+                min="1900-01-01"
+                max={new Date().toISOString().slice(0, 10)}
+                value={dateOfBirth}
+                onChange={(e) => setDateOfBirth(e.target.value)}
+              />
+              <span className="text-muted" style={{ fontSize: "0.76rem" }}>
+                Used to protect the files you download. Only you can see it.
+              </span>
             </div>
             <div className="form-group">
               <label className="form-label" htmlFor="setup-password">

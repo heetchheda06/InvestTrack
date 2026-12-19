@@ -278,13 +278,23 @@ def test_upload_attack_vectors_blocked():
 
 def test_account_deletion_grace_period_and_export(sec_client):
     client, db = sec_client
+    upd = client.put(
+        "/api/auth/profile",
+        json={"date_of_birth": "2000-01-01", "current_password": "StrongPassword!123"},
+    )
+    assert upd.status_code == 200
     exp = client.get("/api/data/export-all")
     assert exp.status_code == 200
-    assert "profiles" in exp.json()
+    import io, json, pyzipper
+    user = db.query(User).first()
+    with pyzipper.AESZipFile(io.BytesIO(exp.content)) as zf:
+        raw_json = zf.read(zf.namelist()[0], pwd=f"{user.username}01012000".encode("utf-8"))
+        assert "profiles" in json.loads(raw_json)
 
     del_res = client.post("/api/auth/account/delete", json={"password": "StrongPassword!123"})
     assert del_res.status_code == 200
     assert del_res.json()["status"] == "scheduled"
+    db.expire_all()
     user = db.query(User).first()
     assert user.pending_deletion_at is not None
     # Session is revoked immediately

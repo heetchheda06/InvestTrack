@@ -1032,6 +1032,8 @@ class MongoStore:
             pin_to_reveal_amounts=bool(doc.get("pin_to_reveal_amounts", False)),
             also_hide_percentages=bool(doc.get("also_hide_percentages", False)),
             include_insurance_in_invested=bool(doc.get("include_insurance_in_invested", False)),
+            date_of_birth_enc=decrypt_field(doc.get("date_of_birth_enc")),
+            export_secret_word_enc=decrypt_field(doc.get("export_secret_word_enc")),
             reminder_start_days=int(doc.get("reminder_start_days", 10)),
             reminder_repeat_days=int(doc.get("reminder_repeat_days", 2)),
             reminder_lic_enabled=bool(doc.get("reminder_lic_enabled", True)),
@@ -1167,7 +1169,12 @@ class MongoStore:
 
     def update_user_fields(self, user_id: int, updates: dict[str, Any]) -> None:
         upd = dict(updates)
-        for sec_field in ("totp_secret_enc", "totp_pending_secret_enc"):
+        for sec_field in (
+            "totp_secret_enc",
+            "totp_pending_secret_enc",
+            "date_of_birth_enc",
+            "export_secret_word_enc",
+        ):
             if sec_field in upd and upd[sec_field] is not None:
                 upd[sec_field] = encrypt_field(upd[sec_field])
         upd["updated_at"] = _utc_now()

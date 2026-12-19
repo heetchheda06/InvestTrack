@@ -22,3 +22,6 @@ ruff>=0.8.0
 pyotp>=2.9.0
 qrcode[pil]>=8.0
 filetype>=1.2.0
+msoffcrypto-tool>=5.4.2
+pyzipper>=0.3.6
+pypdf>=5.1.0

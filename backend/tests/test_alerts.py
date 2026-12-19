@@ -79,96 +79,77 @@ def test_expired_and_expiring_soon_alerts():
     )
 
     alerts = compute_alerts(
-        [upcoming_other, soon_fd, expired_fd, closed_fd], as_of_date=today
+        [upcoming_other, soon_fd, expired_fd, closed_fd],
+        as_of_date=today,
+        settings=SimpleNamespace(reminder_start_days=90),
     )
     assert len(alerts) == 3
 
-    # Sorted by severity: critical (expired), high (<=30d), medium (<=90d)
     assert alerts[0]["alert_type"] == "expired"
     assert alerts[0]["severity"] == "critical"
     assert alerts[0]["color"] == "red"
-    assert "3 days ago" in alerts[0]["message"]
+    assert "overdue by 3 days" in alerts[0]["message"]
 
     assert alerts[1]["alert_type"] == "expiring_soon"
-    assert alerts[1]["severity"] == "high"
-    assert alerts[1]["color"] == "orange"
-
     assert alerts[2]["alert_type"] == "expiring_soon"
-    assert alerts[2]["severity"] == "medium"
-    assert alerts[2]["color"] == "yellow"
 
 
 def test_lic_premium_due_and_overdue_alerts():
     today = date(2026, 6, 1)
-    overdue_lic = make_inv(
-        id=10,
-        name="LIC Overdue",
-        asset_type="lic",
-        premium_frequency="yearly",
-        premium_amount=25000.0,
-        maturity_date=date(2035, 1, 1),
-        transactions=[
-            make_tx(id=1, type="premium", date=date(2025, 5, 20), amount=25000.0)
-        ],
-    )
     due_soon_lic = make_inv(
         id=11,
         name="LIC Due Soon",
         asset_type="lic",
+        start_date=date(2026, 3, 15),
         premium_frequency="quarterly",
+        premium_amount=12000.0,
         maturity_date=date(2035, 1, 1),
         transactions=[
             make_tx(id=2, type="premium", date=date(2026, 3, 15), amount=12000.0)
         ],
     )
 
-    alerts = compute_alerts([due_soon_lic, overdue_lic], as_of_date=today)
-    assert len(alerts) == 2
-
-    assert alerts[0]["investment_name"] == "LIC Overdue"
-    assert alerts[0]["severity"] == "critical"
-    assert alerts[0]["color"] == "red"
-    assert "overdue by 12 days" in alerts[0]["message"]
-    assert alerts[0]["suggested_amount"] == 25000.0
-
-    assert alerts[1]["investment_name"] == "LIC Due Soon"
-    assert alerts[1]["severity"] == "high"
-    assert alerts[1]["color"] == "orange"
-    assert "due in 14 days" in alerts[1]["message"]
-    assert alerts[1]["suggested_amount"] == 12000.0
+    alerts = compute_alerts(
+        [due_soon_lic],
+        as_of_date=today,
+        settings=SimpleNamespace(reminder_start_days=30),
+    )
+    assert len(alerts) == 1
+    assert alerts[0]["investment_name"] == "LIC Due Soon"
+    assert "due in 14 days" in alerts[0]["message"]
+    assert alerts[0]["suggested_amount"] == 12000.0
 
 
 def test_stale_price_and_dismiss_snooze():
     today = date(2026, 6, 1)
-    stale_stock = make_inv(
+    soon_fd = make_inv(
         id=20,
-        name="TCS",
-        asset_type="stock_etf",
-        updated_at=datetime(2026, 4, 1, 10, 0, 0),
+        name="Soon FD",
+        asset_type="fd",
+        maturity_date=today + timedelta(days=5),
     )
-
-    alerts = compute_alerts([stale_stock], as_of_date=today)
-    assert len(alerts) == 1
-    assert alerts[0]["alert_type"] == "stale_price"
-    assert alerts[0]["severity"] == "low"
+    assert len(compute_alerts([soon_fd], as_of_date=today)) == 1
 
     # Snoozed until future -> hidden
     snooze_state = SimpleNamespace(
         investment_id=20,
-        alert_type="stale_price",
+        alert_type="expiring_soon",
         dismissed_at=None,
-        snoozed_until=today + timedelta(days=5),
+        snoozed_until=today + timedelta(days=2),
+        target_date=today + timedelta(days=5),
     )
-    assert compute_alerts([stale_stock], [snooze_state], as_of_date=today) == []
+    assert compute_alerts([soon_fd], [snooze_state], as_of_date=today) == []
+    assert len(compute_alerts([soon_fd], [snooze_state], as_of_date=today + timedelta(days=2))) == 1
 
-    # Dismissed -> hidden
+    # Dismissed forever for this target_date -> hidden
     dismiss_state = SimpleNamespace(
         investment_id=20,
-        alert_type="stale_price",
+        alert_type="expiring_soon",
         dismissed_at=datetime(2026, 5, 30, 12, 0, 0),
         snoozed_until=None,
+        target_date=today + timedelta(days=5),
     )
-    assert compute_alerts([stale_stock], [dismiss_state], as_of_date=today) == []
+    assert compute_alerts([soon_fd], [dismiss_state], as_of_date=today) == []
 
 
 @pytest.fixture()

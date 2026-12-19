@@ -3,7 +3,7 @@ import logging
 import os
 import secrets
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -270,9 +270,20 @@ class SetupRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=200)
     username: str = Field(..., min_length=3, max_length=80)
     password: str
+    date_of_birth: Optional[date] = None
     turnstile_token: Optional[str] = None
     website: Optional[str] = None
     form_started_at: Optional[float] = None
+
+    @field_validator("date_of_birth")
+    @classmethod
+    def check_dob(cls, v: Optional[date]) -> Optional[date]:
+        if v is None:
+            return None
+        from ..calculations import today_ist
+        if v < date(1900, 1, 1) or v > today_ist():
+            raise ValueError("Enter a valid date of birth (between 1900 and today).")
+        return v
 
     @field_validator("email")
     @classmethod
@@ -488,6 +499,9 @@ def _user_profile(user) -> dict:
         "has_pin": bool(getattr(user, "pin_hash", None)),
         "has_app_password": bool(getattr(user, "password_hash", None)),
         "totp_enabled": bool(getattr(user, "totp_enabled", False)),
+        "date_of_birth": getattr(user, "date_of_birth_enc", None),
+        "has_date_of_birth": bool(getattr(user, "date_of_birth_enc", None)),
+        "has_secret_word": bool(getattr(user, "export_secret_word_enc", None)),
         "pending_deletion_at": pending_del.isoformat() if pending_del else None,
     }
 
@@ -512,6 +526,84 @@ def get_auth_config():
     return {
         "turnstile_site_key": os.getenv("TURNSTILE_SITE_KEY", "").strip(),
     }
+
+
+class ProfileUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    username: Optional[str] = Field(default=None, min_length=3, max_length=80)
+    date_of_birth: Optional[date] = None
+    secret_word: Optional[str] = Field(default=None, max_length=64)
+    clear_secret_word: bool = False
+    current_password: Optional[str] = None
+    current_pin: Optional[str] = None
+
+    @field_validator("username")
+    @classmethod
+    def check_username(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip().lower()
+        if not v.replace("_", "").replace("-", "").isalnum():
+            raise ValueError("Username can only contain letters, numbers, - and _.")
+        return v
+
+    @field_validator("date_of_birth")
+    @classmethod
+    def check_dob(cls, v: Optional[date]) -> Optional[date]:
+        if v is None:
+            return None
+        from ..calculations import today_ist
+        if v < date(1900, 1, 1) or v > today_ist():
+            raise ValueError("Enter a valid date of birth (between 1900 and today).")
+        return v
+
+
+@router.put("/profile")
+def update_user_profile(
+    payload: ProfileUpdateRequest,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    sensitive_change = (
+        payload.username is not None
+        or payload.date_of_birth is not None
+        or payload.secret_word is not None
+        or payload.clear_secret_word
+    )
+    if sensitive_change:
+        pw_ok = bool(payload.current_password and user.password_hash and verify_secret(payload.current_password, user.password_hash))
+        pin_ok = bool(payload.current_pin and user.pin_hash and verify_secret(payload.current_pin, user.pin_hash))
+        if not (pw_ok or pin_ok):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Please confirm with your password or PIN to update this setting.",
+            )
+
+    updates: dict = {}
+    if payload.name is not None:
+        updates["name"] = payload.name.strip()
+    if payload.username is not None and payload.username != user.username:
+        existing = store.find_user_by_identifier(payload.username)
+        if existing and existing.id != user.id:
+            raise HTTPException(status_code=409, detail="That username is already taken.")
+        updates["username"] = payload.username
+    if payload.date_of_birth is not None:
+        updates["date_of_birth_enc"] = payload.date_of_birth.isoformat()
+    if payload.clear_secret_word:
+        updates["export_secret_word_enc"] = None
+    elif payload.secret_word is not None and payload.secret_word.strip():
+        updates["export_secret_word_enc"] = payload.secret_word.strip()
+
+    if updates:
+        store.update_user_fields(user.id, updates)
+        store.add_audit_log(
+            user.id,
+            "profile_updated",
+            details="Updated profile settings",
+            result="success",
+        )
+    refreshed = store.get_user_by_id(user.id)
+    return {"user": _user_profile(refreshed)}
 
 
 @router.get("/me")
@@ -558,6 +650,8 @@ def setup_account(payload: SetupRequest, request: Request, store=Depends(get_sto
         username=payload.username,
         password_hash=hash_secret(payload.password),
     )
+    if payload.date_of_birth is not None:
+        store.update_user_fields(user.id, {"date_of_birth_enc": payload.date_of_birth.isoformat()})
 
     recovery_codes = generate_recovery_codes(8)
     store.create_recovery_codes(user.id, [hash_secret(c) for c in recovery_codes])

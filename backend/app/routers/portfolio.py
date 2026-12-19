@@ -105,6 +105,7 @@ def get_dashboard_bundle(
 def acknowledge_notice(notice_id: int, store=Depends(get_store)):
     if not store.dismiss_notice(notice_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notice not found.")
+    response_cache.clear()
     return {"status": "ok"}
 
 

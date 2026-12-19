@@ -270,6 +270,12 @@ export const api = {
     if (data?.csrf_token) memoryCsrfToken = data.csrf_token;
     return data;
   },
+  updateUserProfile: (payload) =>
+    request("/auth/profile", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
   setupAccount: (payload) =>
     request("/auth/setup", {
       method: "POST",

@@ -176,6 +176,10 @@ def _ensure_sqlite_columns():
                 conn.execute(text("ALTER TABLE users ADD COLUMN reminder_email_time VARCHAR(10) NOT NULL DEFAULT '09:00'"))
             if "reminder_last_email_date" not in user_cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN reminder_last_email_date DATE"))
+            if "date_of_birth_enc" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN date_of_birth_enc TEXT"))
+            if "export_secret_word_enc" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN export_secret_word_enc TEXT"))
 
         alert_cols = {
             row[1] for row in conn.execute(text("PRAGMA table_info(alert_states)")).fetchall()

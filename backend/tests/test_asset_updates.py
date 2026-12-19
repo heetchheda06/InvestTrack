@@ -429,7 +429,7 @@ def test_fd_tenure_ymd_and_worked_examples(client_and_db):
 
 def test_fd_optional_start_date_and_required_maturity_date(client_and_db):
     client, _ = client_and_db
-    soon_mat = (date.today() + timedelta(days=20)).isoformat()
+    soon_mat = (date.today() + timedelta(days=5)).isoformat()
 
     # Case 3: Only Principal, Rate, and Maturity Date (no Start Date, no Tenure)
     res = client.post(
