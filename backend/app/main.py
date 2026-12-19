@@ -180,6 +180,22 @@ def _ensure_sqlite_columns():
                 conn.execute(text("ALTER TABLE users ADD COLUMN date_of_birth_enc TEXT"))
             if "export_secret_word_enc" not in user_cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN export_secret_word_enc TEXT"))
+            if "pending_email" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN pending_email VARCHAR(200)"))
+            if "pending_email_code_hash" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN pending_email_code_hash VARCHAR(255)"))
+            if "pending_email_expires_at" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN pending_email_expires_at DATETIME"))
+            if "pending_email_attempts" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN pending_email_attempts INTEGER NOT NULL DEFAULT 0"))
+            if "email_revert_token_hash" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN email_revert_token_hash VARCHAR(255)"))
+            if "email_revert_old_email" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN email_revert_old_email VARCHAR(200)"))
+            if "email_revert_expires_at" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN email_revert_expires_at DATETIME"))
+            if "profile_last_changed_at" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN profile_last_changed_at DATETIME"))
 
         alert_cols = {
             row[1] for row in conn.execute(text("PRAGMA table_info(alert_states)")).fetchall()

@@ -1,13 +1,14 @@
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from ..security import (
@@ -488,6 +489,8 @@ def _verify_user_2fa_code(store, user, code: Optional[str]) -> bool:
 
 def _user_profile(user) -> dict:
     pending_del = getattr(user, "pending_deletion_at", None)
+    pending_email = getattr(user, "pending_email", None)
+    last_changed = getattr(user, "profile_last_changed_at", None)
     return {
         "id": user.id,
         "name": user.name,
@@ -502,6 +505,8 @@ def _user_profile(user) -> dict:
         "date_of_birth": getattr(user, "date_of_birth_enc", None),
         "has_date_of_birth": bool(getattr(user, "date_of_birth_enc", None)),
         "has_secret_word": bool(getattr(user, "export_secret_word_enc", None)),
+        "pending_email": mask_email(pending_email) if pending_email else None,
+        "profile_last_changed_at": last_changed.isoformat() if last_changed else None,
         "pending_deletion_at": pending_del.isoformat() if pending_del else None,
     }
 
@@ -528,24 +533,81 @@ def get_auth_config():
     }
 
 
+RESERVED_USERNAMES = {
+    "admin", "root", "support", "investtrack", "system", "null", "undefined",
+    "me", "api", "settings", "auth", "login", "signup", "dashboard",
+}
+
+
+def _validate_profile_username(v: str) -> str:
+    norm = v.strip().lower()
+    if len(norm) < 4 or len(norm) > 30:
+        raise ValueError("Username must be 4 to 30 characters.")
+    if not re.fullmatch(r"[a-z0-9._-]+", norm):
+        raise ValueError("Username can only contain letters, numbers, dots, underscores, and hyphens.")
+    if norm in RESERVED_USERNAMES:
+        raise ValueError("That username is reserved. Please choose another.")
+    return norm
+
+
+def _verify_reauth(user, password: Optional[str], pin: Optional[str], store, request: Request) -> None:
+    ident = f"user:{user.id}"
+    _check_lockout(store, "profile_reauth", ident)
+    pw_ok = bool(password and user.password_hash and verify_secret(password, user.password_hash))
+    pin_ok = bool(pin and user.pin_hash and verify_secret(pin, user.pin_hash))
+    if not (pw_ok or pin_ok):
+        _record_failure(store, "profile_reauth", ident, user=user, request=request)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect password or PIN.",
+        )
+    _clear_failures(store, "profile_reauth", ident)
+
+
+class ProfileRevealEmailRequest(BaseModel):
+    current_password: Optional[str] = None
+    current_pin: Optional[str] = None
+
+
 class ProfileUpdateRequest(BaseModel):
-    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
-    username: Optional[str] = Field(default=None, min_length=3, max_length=80)
+    name: Optional[str] = Field(default=None, min_length=2, max_length=60)
+    username: Optional[str] = Field(default=None, min_length=4, max_length=30)
+    email: Optional[str] = Field(default=None, min_length=3, max_length=200)
     date_of_birth: Optional[date] = None
     secret_word: Optional[str] = Field(default=None, max_length=64)
     clear_secret_word: bool = False
+    logout_other_devices: bool = False
     current_password: Optional[str] = None
     current_pin: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = " ".join(v.strip().split())
+        if len(cleaned) < 2 or len(cleaned) > 60:
+            raise ValueError("Name must be 2 to 60 characters.")
+        if not re.fullmatch(r"[A-Za-z0-9 .,'-]+", cleaned):
+            raise ValueError("Name can only contain letters, spaces, and common punctuation.")
+        return cleaned
 
     @field_validator("username")
     @classmethod
     def check_username(cls, v: Optional[str]) -> Optional[str]:
         if v is None:
             return None
-        v = v.strip().lower()
-        if not v.replace("_", "").replace("-", "").isalnum():
-            raise ValueError("Username can only contain letters, numbers, - and _.")
-        return v
+        return _validate_profile_username(v)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip().lower()
+        if "@" not in cleaned or "." not in cleaned.split("@", 1)[1]:
+            raise ValueError("Enter a valid email address.")
+        return cleaned
 
     @field_validator("date_of_birth")
     @classmethod
@@ -558,52 +620,327 @@ class ProfileUpdateRequest(BaseModel):
         return v
 
 
-@router.put("/profile")
-def update_user_profile(
-    payload: ProfileUpdateRequest,
+class VerifyPendingEmailRequest(BaseModel):
+    code: str = Field(..., min_length=6, max_length=6)
+    logout_other_devices: bool = True
+
+
+@router.get("/check-username")
+def check_username_availability(
+    username: str = Query(..., min_length=1, max_length=50),
     user=Depends(get_current_user),
     store=Depends(get_store),
 ):
-    sensitive_change = (
-        payload.username is not None
-        or payload.date_of_birth is not None
-        or payload.secret_word is not None
-        or payload.clear_secret_word
-    )
-    if sensitive_change:
-        pw_ok = bool(payload.current_password and user.password_hash and verify_secret(payload.current_password, user.password_hash))
-        pin_ok = bool(payload.current_pin and user.pin_hash and verify_secret(payload.current_pin, user.pin_hash))
-        if not (pw_ok or pin_ok):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Please confirm with your password or PIN to update this setting.",
-            )
+    try:
+        norm = _validate_profile_username(username)
+    except ValueError as exc:
+        return {"available": False, "message": str(exc)}
+    existing = store.find_user_by_identifier(norm)
+    if existing and existing.id != user.id:
+        return {"available": False, "message": "That username is taken."}
+    return {"available": True, "message": "Username is available."}
+
+
+@router.post("/profile/reveal-email")
+def reveal_profile_email(
+    payload: ProfileRevealEmailRequest,
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    _verify_reauth(user, payload.current_password, payload.current_pin, store, request)
+    return {"email": user.email}
+
+
+@router.put("/profile")
+def update_user_profile(
+    payload: ProfileUpdateRequest,
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    _verify_reauth(user, payload.current_password, payload.current_pin, store, request)
 
     updates: dict = {}
-    if payload.name is not None:
-        updates["name"] = payload.name.strip()
+    changed_fields: list[str] = []
+    detail_lines: list[str] = []
+    download_pw_changed = False
+    sensitive_count_delta = False
+
+    if payload.name is not None and payload.name != user.name:
+        detail_lines.append(f"Name: {user.name} -> {payload.name}")
+        updates["name"] = payload.name
+        changed_fields.append("Name")
+
     if payload.username is not None and payload.username != user.username:
         existing = store.find_user_by_identifier(payload.username)
         if existing and existing.id != user.id:
-            raise HTTPException(status_code=409, detail="That username is already taken.")
+            raise HTTPException(status_code=409, detail="That username is taken.")
+        detail_lines.append(f"Username: {user.username} -> {payload.username}")
         updates["username"] = payload.username
+        changed_fields.append("Username")
+        download_pw_changed = True
+        sensitive_count_delta = True
+
     if payload.date_of_birth is not None:
-        updates["date_of_birth_enc"] = payload.date_of_birth.isoformat()
-    if payload.clear_secret_word:
+        dob_iso = payload.date_of_birth.isoformat()
+        if dob_iso != getattr(user, "date_of_birth_enc", None):
+            updates["date_of_birth_enc"] = dob_iso
+            changed_fields.append("Date of birth")
+            download_pw_changed = True
+
+    if payload.clear_secret_word and getattr(user, "export_secret_word_enc", None):
         updates["export_secret_word_enc"] = None
+        changed_fields.append("Download secret word")
+        download_pw_changed = True
     elif payload.secret_word is not None and payload.secret_word.strip():
         updates["export_secret_word_enc"] = payload.secret_word.strip()
+        changed_fields.append("Download secret word")
+        download_pw_changed = True
 
+    email_change_started = False
+    new_email_target: Optional[str] = None
+    if payload.email is not None and payload.email != user.email.lower():
+        existing_em = store.find_user_by_identifier(payload.email)
+        if existing_em and existing_em.id != user.id:
+            raise HTTPException(status_code=409, detail="That email is already used by another account.")
+        email_change_started = True
+        new_email_target = payload.email
+        sensitive_count_delta = True
+
+    if not updates and not email_change_started:
+        return {"status": "no_changes", "message": "No changes to save", "user": _user_profile(user)}
+
+    if sensitive_count_delta:
+        if not store.check_and_record_rate_limit(
+            f"profile_sensitive:{user.id}", max_calls=3, window_seconds=86400
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="You can only change your username or email up to 3 times per day.",
+            )
+
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     if updates:
-        store.update_user_fields(user.id, updates)
+        updates["profile_last_changed_at"] = now_utc
+
+    dev = parse_device_info(request.headers.get("user-agent"))
+    ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%d-%b-%Y %I:%M %p IST")
+
+    if email_change_started and new_email_target:
+        otp = generate_otp()
+        revert_raw = secrets.token_urlsafe(32)
+        updates["pending_email"] = new_email_target
+        updates["pending_email_code_hash"] = hash_secret(otp)
+        updates["pending_email_expires_at"] = now_utc + timedelta(minutes=10)
+        updates["pending_email_attempts"] = 0
+        updates["email_revert_token_hash"] = hash_token(revert_raw)
+        updates["email_revert_old_email"] = user.email
+        updates["email_revert_expires_at"] = now_utc + timedelta(hours=24)
+
+        base_url = str(request.base_url).rstrip("/")
+        revert_link = f"{base_url}/api/auth/profile/revert-email?token={revert_raw}"
+        send_otp_email(new_email_target, otp, "confirm your new InvestTrack email")
+        send_security_alert_email(
+            user.email,
+            "Email change requested on InvestTrack",
+            (
+                f"A request was made to change your email to {mask_email(new_email_target)} on {ist_now}.\n"
+                f"Device: {dev}\n\n"
+                f"If this was you, no action is needed.\n"
+                f"If this wasn't you, click this link within 24 hours to cancel and log out all devices:\n{revert_link}"
+            ),
+            device_info=dev,
+        )
+
+    store.update_user_fields(user.id, updates)
+
+    if changed_fields:
         store.add_audit_log(
             user.id,
             "profile_updated",
-            details="Updated profile settings",
+            details=f"Changed: {', '.join(changed_fields)}",
+            device_info=dev,
             result="success",
         )
+        if store.check_and_record_rate_limit(
+            f"profile_notify:{user.id}", max_calls=10, window_seconds=86400
+        ):
+            summary_lines = [f"Changed: {', '.join(changed_fields)}"]
+            if detail_lines:
+                summary_lines.extend(detail_lines)
+            if download_pw_changed:
+                summary_lines.append("Your download password has changed too.")
+            summary_lines.append(f"Time: {ist_now}")
+            summary_lines.append(f"Device: {dev}")
+            summary_lines.append(
+                "If this was you, no action is needed. If it wasn't, change your password now and log out all devices."
+            )
+            send_security_alert_email(
+                user.email,
+                "Your InvestTrack account details were changed",
+                "\n".join(summary_lines),
+                device_info=dev,
+            )
+
+    if payload.logout_other_devices and (changed_fields or email_change_started):
+        cur_sid = getattr(request.state, "session_id", None)
+        store.revoke_all_user_sessions(user.id, except_session_id=cur_sid)
+
     refreshed = store.get_user_by_id(user.id)
-    return {"user": _user_profile(refreshed)}
+    return {
+        "status": "pending_email" if email_change_started else "saved",
+        "message": (
+            "We sent a 6-digit code to your new email to confirm it."
+            if email_change_started
+            else "Saved"
+        ),
+        "user": _user_profile(refreshed),
+    }
+
+
+@router.post("/profile/verify-email")
+def verify_pending_email(
+    payload: VerifyPendingEmailRequest,
+    request: Request,
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    pending = getattr(user, "pending_email", None)
+    code_hash = getattr(user, "pending_email_code_hash", None)
+    exp = getattr(user, "pending_email_expires_at", None)
+    attempts = int(getattr(user, "pending_email_attempts", 0) or 0)
+    if not pending or not code_hash:
+        raise HTTPException(status_code=400, detail="No pending email change found.")
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    if exp is None or now_utc > exp:
+        raise HTTPException(status_code=400, detail="That code has expired. Please request a new one.")
+    if attempts >= 5:
+        raise HTTPException(status_code=429, detail="Too many wrong codes. Please request a new one.")
+    if not verify_secret(payload.code.strip(), code_hash):
+        store.update_user_fields(user.id, {"pending_email_attempts": attempts + 1})
+        raise HTTPException(status_code=400, detail="That code is incorrect. Please check and try again.")
+
+    old_email = user.email
+    dev = parse_device_info(request.headers.get("user-agent"))
+    ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%d-%b-%Y %I:%M %p IST")
+    store.update_user_fields(
+        user.id,
+        {
+            "email": pending,
+            "pending_email": None,
+            "pending_email_code_hash": None,
+            "pending_email_expires_at": None,
+            "pending_email_attempts": 0,
+            "profile_last_changed_at": now_utc,
+        },
+    )
+    store.add_audit_log(
+        user.id,
+        "email_changed",
+        details=f"Email updated to {mask_email(pending)}",
+        device_info=dev,
+        result="success",
+    )
+    msg = (
+        f"Your InvestTrack email was changed from {mask_email(old_email)} to {mask_email(pending)} on {ist_now}.\n"
+        f"Device: {dev}\n"
+        "If this was you, no action is needed. If it wasn't, change your password now and log out all devices."
+    )
+    send_security_alert_email(old_email, "Your InvestTrack email address was changed", msg, device_info=dev)
+    send_security_alert_email(pending, "Your InvestTrack email address was changed", msg, device_info=dev)
+
+    if payload.logout_other_devices:
+        cur_sid = getattr(request.state, "session_id", None)
+        store.revoke_all_user_sessions(user.id, except_session_id=cur_sid)
+
+    refreshed = store.get_user_by_id(user.id)
+    return {"status": "saved", "message": "Email updated.", "user": _user_profile(refreshed)}
+
+
+@router.post("/profile/resend-email-code")
+def resend_pending_email_code(
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    pending = getattr(user, "pending_email", None)
+    if not pending:
+        raise HTTPException(status_code=400, detail="No pending email change found.")
+    otp = generate_otp()
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    store.update_user_fields(
+        user.id,
+        {
+            "pending_email_code_hash": hash_secret(otp),
+            "pending_email_expires_at": now_utc + timedelta(minutes=10),
+            "pending_email_attempts": 0,
+        },
+    )
+    send_otp_email(pending, otp, "confirm your new InvestTrack email")
+    return {"status": "sent", "message": "Verification code resent."}
+
+
+@router.post("/profile/cancel-email-change")
+def cancel_pending_email_change(
+    user=Depends(get_current_user),
+    store=Depends(get_store),
+):
+    store.update_user_fields(
+        user.id,
+        {
+            "pending_email": None,
+            "pending_email_code_hash": None,
+            "pending_email_expires_at": None,
+            "pending_email_attempts": 0,
+        },
+    )
+    return {"status": "cancelled", "user": _user_profile(store.get_user_by_id(user.id))}
+
+
+@router.get("/profile/revert-email")
+def revert_email_change(
+    token: str = Query(..., min_length=10),
+    store=Depends(get_store),
+):
+    token_hash = hash_token(token.strip())
+    user = store.find_user_by_email_revert_token_hash(token_hash)
+    if not user:
+        return HTMLResponse(
+            "<h2>Link expired or already used</h2><p>This security link is no longer valid.</p>",
+            status_code=400,
+        )
+    exp = getattr(user, "email_revert_expires_at", None)
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    if exp is None or now_utc > exp:
+        return HTMLResponse(
+            "<h2>Link expired</h2><p>This 24-hour security link has expired.</p>",
+            status_code=400,
+        )
+    old_email = getattr(user, "email_revert_old_email", None) or user.email
+    store.update_user_fields(
+        user.id,
+        {
+            "email": old_email,
+            "pending_email": None,
+            "pending_email_code_hash": None,
+            "pending_email_expires_at": None,
+            "pending_email_attempts": 0,
+            "email_revert_token_hash": None,
+            "email_revert_old_email": None,
+            "email_revert_expires_at": None,
+        },
+    )
+    store.revoke_all_user_sessions(user.id)
+    store.add_audit_log(
+        user.id,
+        "email_reverted",
+        details="Email change cancelled via security link; all devices logged out",
+        result="success",
+    )
+    return HTMLResponse(
+        "<h2>Email change cancelled</h2>"
+        "<p>Your original email has been restored and all devices have been signed out for your safety.</p>"
+    )
 
 
 @router.get("/me")

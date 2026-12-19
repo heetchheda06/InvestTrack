@@ -27,6 +27,7 @@ import { parseProfileAvatar, useProfiles } from "../context/ProfileContext";
 import { useScene } from "../context/SceneContext";
 import { signInWithGoogle } from "../lib/firebase";
 import { formatApiError } from "../utils/apiError";
+import { formatDate } from "../utils/format";
 
 const SETTINGS_TABS = [
   {
@@ -111,13 +112,20 @@ export default function Settings({ user, onUserUpdated }) {
 
   // Sign-in methods & Profile
   const [providerBusy, setProviderBusy] = useState(false);
+  const [editingProfile, setEditingProfile] = useState(false);
   const [profName, setProfName] = useState(user?.name || "");
   const [profUsername, setProfUsername] = useState(user?.username || "");
+  const [profEmail, setProfEmail] = useState("");
+  const [emailRevealed, setEmailRevealed] = useState(false);
   const [profDob, setProfDob] = useState(user?.date_of_birth || "");
   const [useSecretWord, setUseSecretWord] = useState(false);
   const [profSecretWord, setProfSecretWord] = useState("");
   const [profClearSecret, setProfClearSecret] = useState(false);
   const [profConfirmSecret, setProfConfirmSecret] = useState("");
+  const [logoutOthers, setLogoutOthers] = useState(false);
+  const [usernameStatus, setUsernameStatus] = useState(null);
+  const [pendingOtp, setPendingOtp] = useState("");
+  const [pendingBusy, setPendingBusy] = useState(false);
   const [profSaving, setProfSaving] = useState(false);
 
   useEffect(() => {
@@ -125,6 +133,22 @@ export default function Settings({ user, onUserUpdated }) {
     setProfUsername(user?.username || "");
     setProfDob(user?.date_of_birth || "");
   }, [user]);
+
+  useEffect(() => {
+    if (!editingProfile) return;
+    const u = profUsername.trim().toLowerCase();
+    if (!u || u === (user?.username || "").toLowerCase()) {
+      setUsernameStatus(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      api
+        .checkUsernameAvailability(u)
+        .then((res) => setUsernameStatus(res))
+        .catch(() => setUsernameStatus(null));
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [profUsername, editingProfile, user?.username]);
 
   // Change password
   const [curPw, setCurPw] = useState("");
@@ -190,16 +214,40 @@ export default function Settings({ user, onUserUpdated }) {
     navigate(id ? `/settings/${id}` : "/settings");
   };
 
-  const needsProfReauth =
+  const downloadPwWarning =
     profUsername.trim().toLowerCase() !== (user?.username || "").toLowerCase() ||
     (profDob || "") !== (user?.date_of_birth || "") ||
     (useSecretWord && profSecretWord.trim() !== "") ||
     profClearSecret;
 
+  const emailChangedInForm = emailRevealed && profEmail.trim() !== "";
+
+  const handleRevealEmail = async () => {
+    if (!profConfirmSecret) {
+      showToast("Enter your password or PIN below first to view or edit your email.", "error");
+      return;
+    }
+    try {
+      const payload = /^\d{4,6}$/.test(profConfirmSecret)
+        ? { current_pin: profConfirmSecret }
+        : { current_password: profConfirmSecret };
+      const res = await api.revealProfileEmail(payload);
+      setProfEmail(res.email || "");
+      setEmailRevealed(true);
+      setLogoutOthers(true);
+    } catch (err) {
+      showToast(formatApiError(err), "error");
+    }
+  };
+
   const handleSaveProfile = async (e) => {
     e.preventDefault();
-    if (needsProfReauth && !profConfirmSecret) {
-      showToast("Please enter your password or PIN to confirm this change.", "error");
+    if (!profConfirmSecret) {
+      showToast("Please confirm with your password or PIN before saving.", "error");
+      return;
+    }
+    if (usernameStatus && usernameStatus.available === false) {
+      showToast(usernameStatus.message || "Please choose another username.", "error");
       return;
     }
     setProfSaving(true);
@@ -207,24 +255,32 @@ export default function Settings({ user, onUserUpdated }) {
       const payload = {
         name: profName.trim() || undefined,
         username: profUsername.trim() || undefined,
+        email: emailRevealed && profEmail.trim() ? profEmail.trim() : undefined,
         date_of_birth: profDob || null,
         secret_word: useSecretWord && profSecretWord.trim() ? profSecretWord.trim() : null,
         clear_secret_word: profClearSecret,
+        logout_other_devices: logoutOthers,
       };
-      if (needsProfReauth) {
-        if (/^\d{4,6}$/.test(profConfirmSecret)) {
-          payload.current_pin = profConfirmSecret;
-        } else {
-          payload.current_password = profConfirmSecret;
-        }
+      if (/^\d{4,6}$/.test(profConfirmSecret)) {
+        payload.current_pin = profConfirmSecret;
+      } else {
+        payload.current_password = profConfirmSecret;
       }
       const res = await api.updateUserProfile(payload);
-      onUserUpdated?.(res.user);
-      setProfSecretWord("");
-      setUseSecretWord(false);
-      setProfClearSecret(false);
-      setProfConfirmSecret("");
-      showToast("Profile updated.");
+      if (res.status === "no_changes") {
+        showToast("No changes to save", "info");
+      } else {
+        onUserUpdated?.(res.user);
+        showToast(res.message || "Saved");
+        setEditingProfile(false);
+        setEmailRevealed(false);
+        setProfEmail("");
+        setProfSecretWord("");
+        setUseSecretWord(false);
+        setProfClearSecret(false);
+        setProfConfirmSecret("");
+        setLogoutOthers(false);
+      }
     } catch (err) {
       showToast(formatApiError(err), "error");
     } finally {
@@ -400,119 +456,331 @@ export default function Settings({ user, onUserUpdated }) {
                 <div className="card">
                   <div className="card-title">
                     <span>Your Account</span>
-                    <User size={16} className="text-muted" />
+                    {!editingProfile ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setProfName(user?.name || "");
+                          setProfUsername(user?.username || "");
+                          setProfDob(user?.date_of_birth || "");
+                          setEmailRevealed(false);
+                          setProfEmail("");
+                          setProfConfirmSecret("");
+                          setEditingProfile(true);
+                        }}
+                      >
+                        Edit
+                      </button>
+                    ) : (
+                      <User size={16} className="text-muted" />
+                    )}
                   </div>
-                  <form onSubmit={handleSaveProfile} className="auth-form">
-                    <div className="form-grid">
-                      <div className="form-group">
-                        <label className="form-label" htmlFor="prof-name">Name</label>
-                        <input
-                          id="prof-name"
-                          className="input"
-                          value={profName}
-                          onChange={(e) => setProfName(e.target.value)}
-                          required
-                        />
+
+                  {user?.pending_email && (
+                    <div
+                      style={{
+                        padding: "0.75rem 0.9rem",
+                        borderRadius: "var(--radius-sm)",
+                        background: "var(--primary-soft)",
+                        border: "1px solid var(--primary)",
+                        marginBottom: "1rem",
+                        display: "grid",
+                        gap: "0.55rem",
+                      }}
+                    >
+                      <div style={{ fontSize: "0.84rem", fontWeight: 600 }}>
+                        Waiting for confirmation of {user.pending_email}
                       </div>
-                      <div className="form-group">
-                        <label className="form-label" htmlFor="prof-email">Email</label>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
                         <input
-                          id="prof-email"
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
                           className="input"
-                          value={user?.email || ""}
-                          disabled
+                          style={{ width: 130, minHeight: 38 }}
+                          placeholder="6-digit code"
+                          value={pendingOtp}
+                          onChange={(e) => setPendingOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
                         />
-                      </div>
-                      <div className="form-group">
-                        <label className="form-label" htmlFor="prof-username">Username</label>
-                        <input
-                          id="prof-username"
-                          className="input"
-                          value={profUsername}
-                          onChange={(e) => setProfUsername(e.target.value)}
-                          required
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label className="form-label" htmlFor="prof-dob">Date of birth</label>
-                        <input
-                          id="prof-dob"
-                          type="date"
-                          className="input"
-                          min="1900-01-01"
-                          max={new Date().toISOString().slice(0, 10)}
-                          value={profDob}
-                          onChange={(e) => setProfDob(e.target.value)}
-                        />
-                        <span className="text-muted" style={{ fontSize: "0.76rem" }}>
-                          Used to protect the files you download. Only you can see it.
-                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={pendingBusy || pendingOtp.length !== 6}
+                          onClick={async () => {
+                            setPendingBusy(true);
+                            try {
+                              const res = await api.verifyPendingEmail({ code: pendingOtp, logout_other_devices: true });
+                              onUserUpdated?.(res.user);
+                              setPendingOtp("");
+                              showToast("Email updated.");
+                            } catch (err) {
+                              showToast(formatApiError(err), "error");
+                            } finally {
+                              setPendingBusy(false);
+                            }
+                          }}
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={pendingBusy}
+                          onClick={async () => {
+                            setPendingBusy(true);
+                            try {
+                              await api.resendPendingEmailCode();
+                              showToast("Verification code resent.");
+                            } catch (err) {
+                              showToast(formatApiError(err), "error");
+                            } finally {
+                              setPendingBusy(false);
+                            }
+                          }}
+                        >
+                          Resend
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={pendingBusy}
+                          onClick={async () => {
+                            setPendingBusy(true);
+                            try {
+                              const res = await api.cancelPendingEmailChange();
+                              onUserUpdated?.(res.user);
+                              setPendingOtp("");
+                              showToast("Email change cancelled.");
+                            } catch (err) {
+                              showToast(formatApiError(err), "error");
+                            } finally {
+                              setPendingBusy(false);
+                            }
+                          }}
+                        >
+                          Cancel
+                        </button>
                       </div>
                     </div>
+                  )}
 
-                    <div style={{ borderTop: "1px solid var(--border)", paddingTop: "0.85rem", marginTop: "0.35rem", display: "grid", gap: "0.65rem" }}>
-                      <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: "0.88rem", fontWeight: 500 }}>
-                        <input
-                          type="checkbox"
-                          checked={useSecretWord}
-                          onChange={(e) => {
-                            setUseSecretWord(e.target.checked);
-                            if (e.target.checked) setProfClearSecret(false);
-                          }}
-                        />
-                        {user?.has_secret_word ? "Change secret word for downloads" : "Add a secret word for downloads (optional)"}
-                      </label>
-                      {user?.has_secret_word && !useSecretWord && (
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
-                          <span className="text-muted" style={{ fontSize: "0.8rem" }}>
-                            A secret word is currently set (never shown again).
-                          </span>
-                          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.8rem", cursor: "pointer" }}>
-                            <input
-                              type="checkbox"
-                              checked={profClearSecret}
-                              onChange={(e) => setProfClearSecret(e.target.checked)}
-                            />
-                            Remove secret word
-                          </label>
+                  {!editingProfile ? (
+                    <div style={{ display: "grid", gap: "0.85rem" }}>
+                      <div className="form-grid">
+                        <div>
+                          <div className="kpi-label">Name</div>
+                          <div style={{ fontWeight: 600, marginTop: 4 }}>{user?.name || "—"}</div>
+                        </div>
+                        <div>
+                          <div className="kpi-label">Username</div>
+                          <div style={{ fontWeight: 600, marginTop: 4 }}>{user?.username || "—"}</div>
+                        </div>
+                        <div>
+                          <div className="kpi-label">Email</div>
+                          <div style={{ fontWeight: 600, marginTop: 4 }}>{user?.email || "—"}</div>
+                        </div>
+                        <div>
+                          <div className="kpi-label">Date of birth</div>
+                          <div style={{ fontWeight: 600, marginTop: 4 }}>
+                            {user?.date_of_birth ? formatDate(user.date_of_birth) : "Not set"}
+                          </div>
+                        </div>
+                      </div>
+                      {user?.profile_last_changed_at && (
+                        <div className="text-muted" style={{ fontSize: "0.78rem" }}>
+                          Last changed on {formatDate(user.profile_last_changed_at.slice(0, 10))}
                         </div>
                       )}
-                      {useSecretWord && (
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={handleSaveProfile}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          setEditingProfile(false);
+                          setEmailRevealed(false);
+                          setProfConfirmSecret("");
+                        }
+                      }}
+                      className="auth-form"
+                    >
+                      <div className="form-grid">
                         <div className="form-group">
-                          <label className="form-label">New secret word</label>
-                          <PasswordInput
-                            value={profSecretWord}
-                            onChange={setProfSecretWord}
-                            placeholder="Added between username and date of birth"
-                            autoComplete="new-password"
+                          <label className="form-label" htmlFor="prof-name">Name</label>
+                          <input
+                            id="prof-name"
+                            className="input"
+                            minLength={2}
+                            maxLength={60}
+                            value={profName}
+                            onChange={(e) => setProfName(e.target.value)}
+                            required
                           />
                         </div>
-                      )}
-                    </div>
+                        <div className="form-group">
+                          <label className="form-label" htmlFor="prof-username">Username</label>
+                          <input
+                            id="prof-username"
+                            className="input"
+                            minLength={4}
+                            maxLength={30}
+                            value={profUsername}
+                            onChange={(e) => setProfUsername(e.target.value)}
+                            required
+                          />
+                          {usernameStatus && (
+                            <span
+                              style={{
+                                fontSize: "0.76rem",
+                                color: usernameStatus.available ? "var(--gain)" : "var(--loss)",
+                              }}
+                            >
+                              {usernameStatus.message}
+                            </span>
+                          )}
+                        </div>
+                        <div className="form-group">
+                          <label className="form-label" htmlFor="prof-email">Email</label>
+                          {emailRevealed ? (
+                            <input
+                              id="prof-email"
+                              type="email"
+                              className="input"
+                              value={profEmail}
+                              onChange={(e) => setProfEmail(e.target.value)}
+                            />
+                          ) : (
+                            <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+                              <input
+                                id="prof-email"
+                                className="input"
+                                value={user?.email || ""}
+                                disabled
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{ flexShrink: 0 }}
+                                onClick={handleRevealEmail}
+                              >
+                                Reveal / Change
+                              </button>
+                            </div>
+                          )}
+                          {user?.has_google && (
+                            <span className="text-muted" style={{ fontSize: "0.75rem" }}>
+                              Linked to Google. Changing your contact email updates alerts and codes without breaking Google sign-in.
+                            </span>
+                          )}
+                          {emailChangedInForm && (
+                            <span className="text-muted" style={{ fontSize: "0.75rem" }}>
+                              We&apos;ll send a code to your new email to confirm it.
+                            </span>
+                          )}
+                        </div>
+                        <div className="form-group">
+                          <label className="form-label" htmlFor="prof-dob">Date of birth</label>
+                          <input
+                            id="prof-dob"
+                            type="date"
+                            className="input"
+                            min="1900-01-01"
+                            max={new Date().toISOString().slice(0, 10)}
+                            value={profDob}
+                            onChange={(e) => setProfDob(e.target.value)}
+                          />
+                          <span className="text-muted" style={{ fontSize: "0.76rem" }}>
+                            Used to protect the files you download. Only you can see it.
+                          </span>
+                        </div>
+                      </div>
 
-                    {needsProfReauth && (
-                      <div style={{ display: "grid", gap: "0.65rem", padding: "0.75rem", borderRadius: "var(--radius-sm)", background: "var(--warn-soft)", border: "1px solid var(--warn)" }}>
-                        <div style={{ fontSize: "0.82rem" }}>
+                      <div style={{ borderTop: "1px solid var(--border)", paddingTop: "0.85rem", marginTop: "0.35rem", display: "grid", gap: "0.65rem" }}>
+                        <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: "0.88rem", fontWeight: 500 }}>
+                          <input
+                            type="checkbox"
+                            checked={useSecretWord}
+                            onChange={(e) => {
+                              setUseSecretWord(e.target.checked);
+                              if (e.target.checked) setProfClearSecret(false);
+                            }}
+                          />
+                          {user?.has_secret_word ? "Change secret word for downloads" : "Add a secret word for downloads (optional)"}
+                        </label>
+                        {user?.has_secret_word && !useSecretWord && (
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                            <span className="text-muted" style={{ fontSize: "0.8rem" }}>
+                              A secret word is currently set (never shown again).
+                            </span>
+                            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.8rem", cursor: "pointer" }}>
+                              <input
+                                type="checkbox"
+                                checked={profClearSecret}
+                                onChange={(e) => setProfClearSecret(e.target.checked)}
+                              />
+                              Remove secret word
+                            </label>
+                          </div>
+                        )}
+                        {useSecretWord && (
+                          <div className="form-group">
+                            <label className="form-label">New secret word</label>
+                            <PasswordInput
+                              value={profSecretWord}
+                              onChange={setProfSecretWord}
+                              placeholder="Added between username and date of birth"
+                              autoComplete="new-password"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {downloadPwWarning && (
+                        <div style={{ padding: "0.7rem 0.85rem", borderRadius: "var(--radius-sm)", background: "var(--warn-soft)", border: "1px solid var(--warn)", fontSize: "0.82rem" }}>
                           This changes the password of files you download from now on. Older files keep their old password.
                         </div>
-                        <div className="form-group" style={{ marginBottom: 0 }}>
-                          <label className="form-label">Confirm with your password or PIN *</label>
-                          <PasswordInput
-                            value={profConfirmSecret}
-                            onChange={setProfConfirmSecret}
-                            placeholder="Enter password or 4–6 digit PIN"
-                            autoComplete="current-password"
-                          />
-                        </div>
-                      </div>
-                    )}
+                      )}
 
-                    <div>
-                      <button type="submit" className="btn btn-primary" disabled={profSaving}>
-                        {profSaving ? "Saving..." : "Save profile"}
-                      </button>
-                    </div>
-                  </form>
+                      <div className="form-group">
+                        <label className="form-label">Confirm with your password or PIN *</label>
+                        <PasswordInput
+                          value={profConfirmSecret}
+                          onChange={setProfConfirmSecret}
+                          placeholder="Enter password or 4–6 digit PIN"
+                          autoComplete="current-password"
+                        />
+                      </div>
+
+                      {(emailChangedInForm || profUsername.trim().toLowerCase() !== (user?.username || "").toLowerCase()) && (
+                        <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: "0.86rem" }}>
+                          <input
+                            type="checkbox"
+                            checked={logoutOthers}
+                            onChange={(e) => setLogoutOthers(e.target.checked)}
+                          />
+                          Log out other devices
+                        </label>
+                      )}
+
+                      <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
+                        <button type="submit" className="btn btn-primary" disabled={profSaving}>
+                          {profSaving ? "Saving..." : "Save changes"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => {
+                            setEditingProfile(false);
+                            setEmailRevealed(false);
+                            setProfConfirmSecret("");
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
 
                 <div className="card">

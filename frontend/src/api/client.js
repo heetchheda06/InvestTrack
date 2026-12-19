@@ -276,6 +276,24 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }),
+  checkUsernameAvailability: (username) =>
+    request(`/auth/check-username?username=${encodeURIComponent(username)}`),
+  revealProfileEmail: (payload) =>
+    request("/auth/profile/reveal-email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  verifyPendingEmail: (payload) =>
+    request("/auth/profile/verify-email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  resendPendingEmailCode: () =>
+    request("/auth/profile/resend-email-code", { method: "POST" }),
+  cancelPendingEmailChange: () =>
+    request("/auth/profile/cancel-email-change", { method: "POST" }),
   setupAccount: (payload) =>
     request("/auth/setup", {
       method: "POST",

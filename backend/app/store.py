@@ -407,6 +407,13 @@ class SQLStore:
         self.db.commit()
         return int(count)
 
+    def find_user_by_email_revert_token_hash(self, token_hash: str) -> Optional[User]:
+        return (
+            self.db.query(User)
+            .filter(User.email_revert_token_hash == token_hash)
+            .first()
+        )
+
     def list_user_sessions(self, user_id: int) -> list[UserSession]:
         now = _utc_now()
         return (
@@ -1034,6 +1041,14 @@ class MongoStore:
             include_insurance_in_invested=bool(doc.get("include_insurance_in_invested", False)),
             date_of_birth_enc=decrypt_field(doc.get("date_of_birth_enc")),
             export_secret_word_enc=decrypt_field(doc.get("export_secret_word_enc")),
+            pending_email=doc.get("pending_email"),
+            pending_email_code_hash=doc.get("pending_email_code_hash"),
+            pending_email_expires_at=_to_dt(doc.get("pending_email_expires_at")),
+            pending_email_attempts=int(doc.get("pending_email_attempts", 0) or 0),
+            email_revert_token_hash=doc.get("email_revert_token_hash"),
+            email_revert_old_email=doc.get("email_revert_old_email"),
+            email_revert_expires_at=_to_dt(doc.get("email_revert_expires_at")),
+            profile_last_changed_at=_to_dt(doc.get("profile_last_changed_at")),
             reminder_start_days=int(doc.get("reminder_start_days", 10)),
             reminder_repeat_days=int(doc.get("reminder_repeat_days", 2)),
             reminder_lic_enabled=bool(doc.get("reminder_lic_enabled", True)),
@@ -1524,6 +1539,10 @@ class MongoStore:
             q["id"] = {"$ne": except_session_id}
         res = self.db["user_sessions"].update_many(q, {"$set": {"revoked": True}})
         return int(res.modified_count)
+
+    def find_user_by_email_revert_token_hash(self, token_hash: str) -> Optional[SimpleNamespace]:
+        doc = self.db["users"].find_one({"email_revert_token_hash": token_hash})
+        return self._doc_to_user(doc)
 
     def list_user_sessions(self, user_id: int) -> list[SimpleNamespace]:
         now = _utc_now()
