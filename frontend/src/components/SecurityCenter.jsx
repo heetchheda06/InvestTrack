@@ -1,12 +1,9 @@
 import { useEffect, useState } from "react";
 import {
   Activity,
-  Copy,
   Download,
   Laptop,
   LogOut,
-  ShieldAlert,
-  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { api } from "../api/client";
@@ -14,16 +11,8 @@ import { formatApiError } from "../utils/apiError";
 import { PasswordInput } from "./AuthWidgets";
 import { useToast } from "./ToastContext";
 
-export default function SecurityCenter({ user, onUserUpdated, mode = "all" }) {
+export default function SecurityCenter({ mode = "all" }) {
   const { showToast } = useToast();
-
-  // 2FA state
-  const [setupData, setSetupData] = useState(null);
-  const [totpVerifyCode, setTotpVerifyCode] = useState("");
-  const [backupCodes, setBackupCodes] = useState([]);
-  const [disablePw, setDisablePw] = useState("");
-  const [disableCode, setDisableCode] = useState("");
-  const [totpBusy, setTotpBusy] = useState(false);
 
   // Sessions & Activity
   const [sessions, setSessions] = useState([]);
@@ -34,7 +23,6 @@ export default function SecurityCenter({ user, onUserUpdated, mode = "all" }) {
   // Account deletion
   const [delOpen, setDelOpen] = useState(false);
   const [delPw, setDelPw] = useState("");
-  const [delTotp, setDelTotp] = useState("");
   const [delBusy, setDelBusy] = useState(false);
 
   const loadSecurityData = async () => {
@@ -55,54 +43,6 @@ export default function SecurityCenter({ user, onUserUpdated, mode = "all" }) {
   useEffect(() => {
     loadSecurityData();
   }, []);
-
-  const handleStart2fa = async () => {
-    setTotpBusy(true);
-    try {
-      const res = await api.setup2fa();
-      setSetupData(res);
-      setBackupCodes([]);
-    } catch (err) {
-      showToast(formatApiError(err), "error");
-    } finally {
-      setTotpBusy(false);
-    }
-  };
-
-  const handleEnable2fa = async (e) => {
-    e.preventDefault();
-    setTotpBusy(true);
-    try {
-      const res = await api.enable2fa({ code: totpVerifyCode });
-      setBackupCodes(res.backup_codes || []);
-      setSetupData(null);
-      setTotpVerifyCode("");
-      onUserUpdated?.(res.user);
-      showToast("Extra security code turned on!", "success");
-      loadSecurityData();
-    } catch (err) {
-      showToast(formatApiError(err), "error");
-    } finally {
-      setTotpBusy(false);
-    }
-  };
-
-  const handleDisable2fa = async (e) => {
-    e.preventDefault();
-    setTotpBusy(true);
-    try {
-      const res = await api.disable2fa({ password: disablePw, code: disableCode });
-      setDisablePw("");
-      setDisableCode("");
-      onUserUpdated?.(res.user);
-      showToast("Extra security code turned off.", "success");
-      loadSecurityData();
-    } catch (err) {
-      showToast(formatApiError(err), "error");
-    } finally {
-      setTotpBusy(false);
-    }
-  };
 
   const handleRevokeSession = async (device) => {
     const label = device.label || device.device_info || "this device";
@@ -160,7 +100,6 @@ export default function SecurityCenter({ user, onUserUpdated, mode = "all" }) {
     try {
       const res = await api.scheduleAccountDeletion({
         password: delPw,
-        totp_code: user?.totp_enabled ? delTotp : undefined,
       });
       showToast(res.message, "success");
       window.dispatchEvent(new Event("investtrack:session-expired"));
@@ -177,152 +116,8 @@ export default function SecurityCenter({ user, onUserUpdated, mode = "all" }) {
 
   return (
     <div style={{ display: "grid", gap: "1.25rem", marginTop: mode === "all" ? "1.25rem" : 0 }}>
-      {showSecurity && !user?.totp_enabled && (
-        <div
-          className="card"
-          style={{
-            borderLeft: "4px solid var(--amber, #f59e0b)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "1rem",
-            flexWrap: "wrap",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
-            <ShieldAlert size={20} style={{ color: "var(--amber, #f59e0b)", flexShrink: 0 }} />
-            <div>
-              <div style={{ fontWeight: 600 }}>Protect your portfolio with an extra security code</div>
-              <div className="text-muted" style={{ fontSize: "0.84rem" }}>
-                Use Google Authenticator, Authy, or Microsoft Authenticator for an extra layer of safety when signing in.
-              </div>
-            </div>
-          </div>
-          {!setupData && (
-            <button type="button" className="btn btn-primary btn-sm" onClick={handleStart2fa} disabled={totpBusy}>
-              Turn on
-            </button>
-          )}
-        </div>
-      )}
-
       {showSecurity && (
         <div className="grid-2">
-          {/* Two-Factor Authentication */}
-        <div className="card">
-          <div className="card-title">
-            <span>Extra security code from your phone app</span>
-            <ShieldCheck size={16} className="text-muted" />
-          </div>
-          {user?.totp_enabled ? (
-            <form onSubmit={handleDisable2fa} className="auth-form">
-              <div className="badge badge-gain" style={{ alignSelf: "flex-start" }}>
-                Turned on
-              </div>
-              <p className="text-muted" style={{ fontSize: "0.84rem" }}>
-                Your account asks for a 6-digit phone app code after your password.
-              </p>
-              <div className="form-group">
-                <label className="form-label">Confirm Password to Turn Off</label>
-                <PasswordInput value={disablePw} onChange={setDisablePw} placeholder="Account password" />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Current 6-digit code or backup code</label>
-                <input
-                  className="input"
-                  value={disableCode}
-                  onChange={(e) => setDisableCode(e.target.value)}
-                  placeholder="123456"
-                  required
-                />
-              </div>
-              <button type="submit" className="btn btn-danger btn-sm" disabled={totpBusy}>
-                {totpBusy ? "Turning off..." : "Turn off"}
-              </button>
-            </form>
-          ) : setupData ? (
-            <form onSubmit={handleEnable2fa} className="auth-form">
-              <p className="text-muted" style={{ fontSize: "0.84rem" }}>
-                Scan this QR code in Google Authenticator, Authy, or Microsoft Authenticator:
-              </p>
-              <div style={{ display: "flex", justifyContent: "center", padding: "0.5rem 0" }}>
-                <img
-                  src={setupData.qr_code_data_url}
-                  alt="Phone app setup QR code"
-                  style={{ width: 168, height: 168, borderRadius: 12, background: "#fff", padding: 6 }}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Manual Setup Key</label>
-                <div style={{ display: "flex", gap: "0.5rem" }}>
-                  <input className="input" readOnly value={setupData.secret} />
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(setupData.secret);
-                      showToast("Setup key copied.", "success");
-                    }}
-                  >
-                    <Copy size={14} />
-                  </button>
-                </div>
-              </div>
-              <div className="form-group">
-                <label className="form-label">Enter 6-digit Code to Verify</label>
-                <input
-                  className="input"
-                  value={totpVerifyCode}
-                  onChange={(e) => setTotpVerifyCode(e.target.value)}
-                  placeholder="123456"
-                  required
-                />
-              </div>
-              <div style={{ display: "flex", gap: "0.5rem" }}>
-                <button type="submit" className="btn btn-primary btn-sm" disabled={totpBusy}>
-                  Verify &amp; Turn On
-                </button>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSetupData(null)}>
-                  Cancel
-                </button>
-              </div>
-            </form>
-          ) : (
-            <div>
-              <p className="text-muted" style={{ fontSize: "0.86rem", marginBottom: "0.9rem" }}>
-                Protect your account with a 6-digit code from your phone app and 8 one-time backup codes.
-              </p>
-              <button type="button" className="btn btn-primary btn-sm" onClick={handleStart2fa} disabled={totpBusy}>
-                Set up phone app
-              </button>
-            </div>
-          )}
-
-          {backupCodes.length > 0 && (
-            <div style={{ marginTop: "1rem", padding: "0.85rem", borderRadius: 12, background: "rgba(16,185,129,0.08)" }}>
-              <div style={{ fontWeight: 600, fontSize: "0.88rem", marginBottom: "0.4rem" }}>
-                Save these 8 one-time backup codes now:
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.35rem", fontFamily: "monospace", fontSize: "0.84rem" }}>
-                {backupCodes.map((c) => (
-                  <span key={c}>{c}</span>
-                ))}
-              </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ marginTop: "0.6rem" }}
-                onClick={() => {
-                  navigator.clipboard?.writeText(backupCodes.join("\n"));
-                  showToast("Backup codes copied.", "success");
-                }}
-              >
-                <Copy size={14} /> Copy Backup Codes
-              </button>
-            </div>
-          )}
-        </div>
-
         {/* Where you're signed in */}
         <div className="card">
           <div className="card-title">
@@ -495,18 +290,6 @@ export default function SecurityCenter({ user, onUserUpdated, mode = "all" }) {
                 <label className="form-label">Confirm Password</label>
                 <PasswordInput value={delPw} onChange={setDelPw} placeholder="Your account password" />
               </div>
-              {user?.totp_enabled && (
-                <div className="form-group">
-                  <label className="form-label">Extra Security Code</label>
-                  <input
-                    className="input"
-                    value={delTotp}
-                    onChange={(e) => setDelTotp(e.target.value)}
-                    placeholder="6-digit code"
-                    required
-                  />
-                </div>
-              )}
               <button type="submit" className="btn btn-danger btn-sm" disabled={delBusy}>
                 {delBusy ? "Scheduling..." : "Confirm Account Deletion"}
               </button>

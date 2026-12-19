@@ -28,7 +28,6 @@ from ..security import (
     parse_device_info,
     send_security_alert_email,
     verify_secret,
-    verify_totp_code,
 )
 from ..store import get_store
 
@@ -442,7 +441,6 @@ async def restore_backup(
     file: UploadFile = File(...),
     backup_password: str = Form(...),
     account_password: str = Form(...),
-    totp_code: Optional[str] = Form(default=None),
     target_profile_id: Optional[int] = Form(default=None),
     user=Depends(get_current_user),
     store=Depends(get_store),
@@ -452,12 +450,6 @@ async def restore_backup(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account password is incorrect.",
         )
-    if getattr(user, "totp_enabled", False):
-        if not totp_code or not verify_totp_code(getattr(user, "totp_secret_enc", None), totp_code):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Valid 2FA code is required to restore a backup.",
-            )
 
     if target_profile_id is not None:
         target_prof = store.get_profile(target_profile_id, owner_user_id=user.id)
@@ -608,7 +600,7 @@ def export_all_user_data(
 def get_privacy_info():
     return {
         "stored_data": [
-            "Account profile (name, email, username, Argon2id-hashed password and PIN, optional encrypted TOTP secret).",
+            "Account profile (name, email, username, Argon2id-hashed password and PIN).",
             "Family profiles and portfolio records (policy numbers, FD numbers, folio numbers, and notes are encrypted at rest with AES-256-GCM).",
             "Session metadata (browser/OS, masked IP) and security activity logs (retained for 180 days).",
         ],

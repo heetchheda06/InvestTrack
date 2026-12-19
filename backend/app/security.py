@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import io
 import ipaddress
 import json
 import logging
@@ -19,8 +18,6 @@ from typing import Any, Optional
 
 import httpx
 import jwt
-import pyotp
-import qrcode
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from cryptography.hazmat.primitives import hashes
@@ -574,28 +571,6 @@ def send_security_alert_email(
         threading.Thread(target=_deliver, daemon=True).start()
         return True
     return _deliver()
-
-
-def generate_totp_secret() -> str:
-    return pyotp.random_base32()
-
-
-def build_totp_uri_and_qr(secret: str, email: str) -> tuple[str, str]:
-    uri = pyotp.totp.TOTP(secret).provisioning_uri(name=email, issuer_name="InvestTrack")
-    img = qrcode.make(uri)
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-    return uri, f"data:image/png;base64,{b64}"
-
-
-def verify_totp_code(secret: Optional[str], code: str) -> bool:
-    if not secret or not code:
-        return False
-    cleaned = re.sub(r"\s+", "", code)
-    if not re.fullmatch(r"\d{6}", cleaned):
-        return False
-    return bool(pyotp.TOTP(secret).verify(cleaned, valid_window=1))
 
 
 _USED_TURNSTILE_TOKENS: dict[str, float] = {}

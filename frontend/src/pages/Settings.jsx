@@ -47,9 +47,9 @@ const SETTINGS_TABS = [
   {
     id: "security",
     label: "Security",
-    description: "Password, PIN, extra security code, and devices",
+    description: "Password, PIN, and devices",
     icon: Shield,
-    keywords: "security password pin 2fa authenticator backup codes devices logout activity",
+    keywords: "security password pin recovery codes devices logout activity",
   },
   {
     id: "privacy",

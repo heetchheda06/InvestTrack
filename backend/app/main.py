@@ -140,14 +140,22 @@ def _ensure_sqlite_columns():
                 conn.execute(text("ALTER TABLE users ADD COLUMN firebase_uid VARCHAR(128)"))
             if "avatar_url" not in user_cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN avatar_url VARCHAR(500)"))
-            if "totp_enabled" not in user_cols:
-                conn.execute(text("ALTER TABLE users ADD COLUMN totp_enabled BOOLEAN NOT NULL DEFAULT 0"))
-            if "totp_secret_enc" not in user_cols:
-                conn.execute(text("ALTER TABLE users ADD COLUMN totp_secret_enc TEXT"))
-            if "totp_pending_secret_enc" not in user_cols:
-                conn.execute(text("ALTER TABLE users ADD COLUMN totp_pending_secret_enc TEXT"))
-            if "totp_backup_codes_json" not in user_cols:
-                conn.execute(text("ALTER TABLE users ADD COLUMN totp_backup_codes_json TEXT"))
+            for legacy_totp_col in (
+                "totp_enabled",
+                "totp_secret_enc",
+                "totp_pending_secret_enc",
+                "totp_backup_codes_json",
+            ):
+                if legacy_totp_col in user_cols:
+                    try:
+                        conn.execute(text(f"ALTER TABLE users DROP COLUMN {legacy_totp_col}"))
+                    except Exception:
+                        conn.execute(
+                            text(
+                                f"UPDATE users SET {legacy_totp_col} = "
+                                + ("0" if legacy_totp_col == "totp_enabled" else "NULL")
+                            )
+                        )
             if "pending_deletion_at" not in user_cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN pending_deletion_at DATETIME"))
             if "hide_amounts_auto_seconds" not in user_cols:
@@ -249,6 +257,7 @@ async def lifespan(_app: FastAPI):
             st.migrate_removed_asset_types()
             st.migrate_family_profiles()
             st.migrate_devices()
+            st.migrate_remove_totp()
         finally:
             db.close()
     else:
@@ -262,6 +271,7 @@ async def lifespan(_app: FastAPI):
         mst.migrate_removed_asset_types()
         mst.migrate_family_profiles()
         mst.migrate_devices()
+        mst.migrate_remove_totp()
 
     startup_ms = round((time.perf_counter() - _boot_started) * 1000.0, 2)
     logger.info("InvestTrack startup complete in %.2f ms (RSS ~%.2f MB)", startup_ms, _get_memory_mb())

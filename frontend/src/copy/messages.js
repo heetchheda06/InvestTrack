@@ -84,10 +84,6 @@ export const COPY = {
   settings: {
     simplerLookTitle: "Simpler look (faster on slow devices)",
     simplerLookDesc: "Turns off background 3D animations to save battery and speed up older devices.",
-    twoFactorTitle: "Extra security code from your phone app",
-    twoFactorBannerTitle: "Protect your portfolio with an extra security code",
-    twoFactorBannerDesc:
-      "Use Google Authenticator, Authy, or Microsoft Authenticator for an extra layer of safety when signing in.",
     devicesTitle: "Where you're signed in",
     activityTitle: "Recent account activity",
     sendTestEmail: "Send test email",

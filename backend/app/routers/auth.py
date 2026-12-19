@@ -1,4 +1,3 @@
-import json
 import logging
 import os
 import re
@@ -25,7 +24,6 @@ from ..security import (
     REFRESH_DAYS,
     SESSION_COOKIE_NAME,
     SESSION_MINUTES,
-    build_totp_uri_and_qr,
     create_refresh_jwt,
     create_revoke_all_email_token,
     create_session_token,
@@ -37,7 +35,6 @@ from ..security import (
     format_ist_datetime,
     generate_otp,
     generate_recovery_codes,
-    generate_totp_secret,
     get_current_user,
     hash_secret,
     hash_token,
@@ -53,7 +50,6 @@ from ..security import (
     verify_csrf,
     verify_firebase_id_token,
     verify_secret,
-    verify_totp_code,
     verify_turnstile_token,
 )
 from ..store import get_store
@@ -429,7 +425,6 @@ class ResetPinRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., min_length=1)
     new_password: str
-    totp_code: Optional[str] = None
 
     @field_validator("new_password")
     @classmethod
@@ -441,7 +436,6 @@ class ChangePasswordRequest(BaseModel):
 class ChangePinRequest(BaseModel):
     current_pin: str = Field(..., min_length=4, max_length=6)
     new_pin: str
-    totp_code: Optional[str] = None
 
     @field_validator("new_pin")
     @classmethod
@@ -486,51 +480,8 @@ class GoogleResetRequest(BaseModel):
         return v
 
 
-class TotpEnableRequest(BaseModel):
-    code: str = Field(..., min_length=6, max_length=12)
-
-
-class TotpDisableRequest(BaseModel):
-    password: str = Field(..., min_length=1)
-    code: str = Field(..., min_length=4, max_length=32)
-
-
-class TotpStepVerifyRequest(BaseModel):
-    step_token: str
-    code: str = Field(..., min_length=4, max_length=32)
-
-
 class DeleteAccountRequest(BaseModel):
     password: str = Field(..., min_length=1)
-    totp_code: Optional[str] = None
-
-
-def _verify_user_2fa_code(store, user, code: Optional[str]) -> bool:
-    if not code:
-        return False
-    cleaned = code.strip()
-    if verify_totp_code(getattr(user, "totp_secret_enc", None), cleaned):
-        return True
-    # Also accept one-time 2FA backup codes
-    raw_json = getattr(user, "totp_backup_codes_json", None)
-    if raw_json:
-        try:
-            hashes = json.loads(raw_json)
-        except Exception:
-            hashes = []
-        norm = cleaned.upper()
-        for idx, h in enumerate(hashes):
-            if h and verify_secret(norm, h):
-                hashes.pop(idx)
-                store.update_user_fields(user.id, {"totp_backup_codes_json": json.dumps(hashes)})
-                store.add_audit_log(user.id, "2fa_backup_code_used", result="success")
-                send_security_alert_email(
-                    user.email,
-                    "2FA Backup Code Used",
-                    "One of your one-time 2FA backup codes was used to verify your identity.",
-                )
-                return True
-    return False
 
 
 def _user_profile(user) -> dict:
@@ -547,7 +498,6 @@ def _user_profile(user) -> dict:
         "has_google": bool(getattr(user, "firebase_uid", None)),
         "has_pin": bool(getattr(user, "pin_hash", None)),
         "has_app_password": bool(getattr(user, "password_hash", None)),
-        "totp_enabled": bool(getattr(user, "totp_enabled", False)),
         "date_of_birth": getattr(user, "date_of_birth_enc", None),
         "has_date_of_birth": bool(getattr(user, "date_of_birth_enc", None)),
         "has_secret_word": bool(getattr(user, "export_secret_word_enc", None)),
@@ -1236,13 +1186,6 @@ def login_step3_set_password(
 
     store.update_user_fields(user.id, {"password_hash": hash_secret(payload.password)})
     user = store.get_user_by_id(user.id)
-    if getattr(user, "totp_enabled", False):
-        return {
-            "authenticated": False,
-            "requires_2fa": True,
-            "step": "totp",
-            "step_token": create_step_token(user.id, "step3_done"),
-        }
     csrf_token = _issue_session_cookies(response, user.id, store=store, request=request, user=user)
     return {
         "authenticated": True,
@@ -1276,152 +1219,12 @@ def login_step3_verify_password(
         )
 
     _clear_failures(store, "step3", key)
-    if getattr(user, "totp_enabled", False):
-        return {
-            "authenticated": False,
-            "requires_2fa": True,
-            "step": "totp",
-            "step_token": create_step_token(user.id, "step3_done"),
-        }
     csrf_token = _issue_session_cookies(response, user.id, store=store, request=request, user=user)
     return {
         "authenticated": True,
         "csrf_token": csrf_token,
         "user": _user_profile(user),
     }
-
-
-@router.post("/2fa/verify")
-def login_step4_verify_totp(
-    payload: TotpStepVerifyRequest,
-    request: Request,
-    response: Response,
-    store=Depends(get_store),
-):
-    token_data = decode_step_token(payload.step_token, expected_step="step3_done")
-    key = _client_key(request)
-    _check_lockout(store, "step_totp", key)
-
-    user = store.get_user_by_id(int(token_data["sub"]))
-    if not user or not getattr(user, "totp_enabled", False):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="2FA is not enabled.")
-
-    if not _verify_user_2fa_code(store, user, payload.code):
-        _record_failure(store, "step_totp", key, user=user, request=request)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authenticator or backup code.",
-        )
-
-    _clear_failures(store, "step_totp", key)
-    csrf_token = _issue_session_cookies(response, user.id, store=store, request=request, user=user)
-    return {
-        "authenticated": True,
-        "csrf_token": csrf_token,
-        "user": _user_profile(user),
-    }
-
-
-@router.post("/2fa/setup")
-def setup_2fa(
-    request: Request,
-    user=Depends(get_current_user),
-    store=Depends(get_store),
-):
-    verify_csrf(request)
-    secret = generate_totp_secret()
-    store.update_user_fields(user.id, {"totp_pending_secret_enc": secret})
-    uri, qr_data_url = build_totp_uri_and_qr(secret, user.email)
-    return {
-        "secret": secret,
-        "otpauth_uri": uri,
-        "qr_code_data_url": qr_data_url,
-    }
-
-
-@router.post("/2fa/enable")
-def enable_2fa(
-    payload: TotpEnableRequest,
-    request: Request,
-    user=Depends(get_current_user),
-    store=Depends(get_store),
-):
-    verify_csrf(request)
-    pending = getattr(user, "totp_pending_secret_enc", None)
-    if not pending:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Start 2FA setup first.",
-        )
-    if not verify_totp_code(pending, payload.code):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid 6-digit authenticator code.",
-        )
-    backup_codes = generate_recovery_codes(8)
-    backup_hashes = [hash_secret(c) for c in backup_codes]
-    store.update_user_fields(
-        user.id,
-        {
-            "totp_enabled": True,
-            "totp_secret_enc": pending,
-            "totp_pending_secret_enc": None,
-            "totp_backup_codes_json": json.dumps(backup_hashes),
-        },
-    )
-    current_sid = getattr(request.state, "session_id", None)
-    store.revoke_all_user_sessions(user.id, except_session_id=current_sid)
-    dev = parse_device_info(request.headers.get("user-agent"))
-    store.add_audit_log(user.id, "2fa_enabled", device_info=dev, result="success")
-    send_security_alert_email(
-        user.email,
-        "Two-Factor Authentication Enabled",
-        "TOTP two-factor authentication was enabled on your InvestTrack account.",
-        device_info=dev,
-    )
-    updated = store.get_user_by_id(user.id)
-    return {
-        "message": "Extra security code turned on.",
-        "backup_codes": backup_codes,
-        "user": _user_profile(updated),
-    }
-
-
-@router.post("/2fa/disable")
-def disable_2fa(
-    payload: TotpDisableRequest,
-    request: Request,
-    user=Depends(get_current_user),
-    store=Depends(get_store),
-):
-    verify_csrf(request)
-    if not getattr(user, "totp_enabled", False):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="2FA is not enabled.")
-    if not user.password_hash or not verify_secret(payload.password, user.password_hash):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid password.")
-    if not _verify_user_2fa_code(store, user, payload.code):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid 2FA code.")
-    store.update_user_fields(
-        user.id,
-        {
-            "totp_enabled": False,
-            "totp_secret_enc": None,
-            "totp_pending_secret_enc": None,
-            "totp_backup_codes_json": None,
-        },
-    )
-    current_sid = getattr(request.state, "session_id", None)
-    store.revoke_all_user_sessions(user.id, except_session_id=current_sid)
-    dev = parse_device_info(request.headers.get("user-agent"))
-    store.add_audit_log(user.id, "2fa_disabled", device_info=dev, result="success")
-    send_security_alert_email(
-        user.email,
-        "Two-Factor Authentication Disabled",
-        "TOTP two-factor authentication was disabled on your InvestTrack account.",
-        device_info=dev,
-    )
-    updated = store.get_user_by_id(user.id)
-    return {"message": "Extra security code turned off.", "user": _user_profile(updated)}
 
 
 @router.post("/refresh")
@@ -1804,11 +1607,6 @@ def change_password(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Current password is incorrect.",
         )
-    if getattr(user, "totp_enabled", False) and not _verify_user_2fa_code(store, user, payload.totp_code):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Valid 2FA code is required to change password.",
-        )
     store.update_user_fields(user.id, {"password_hash": hash_secret(payload.new_password)})
     current_sid = getattr(request.state, "session_id", None)
     store.revoke_all_user_sessions(user.id, except_session_id=current_sid)
@@ -1835,11 +1633,6 @@ def change_pin(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Current PIN is incorrect.",
-        )
-    if getattr(user, "totp_enabled", False) and not _verify_user_2fa_code(store, user, payload.totp_code):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Valid 2FA code is required to change PIN.",
         )
     store.update_user_fields(user.id, {"pin_hash": hash_secret(payload.new_pin)})
     current_sid = getattr(request.state, "session_id", None)
@@ -1960,8 +1753,6 @@ def schedule_account_deletion(
     verify_csrf(request)
     if not user.password_hash or not verify_secret(payload.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid password.")
-    if getattr(user, "totp_enabled", False) and not _verify_user_2fa_code(store, user, payload.totp_code):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Valid 2FA code is required.")
     deletion_date = _utc_now_naive() + timedelta(days=7)
     store.update_user_fields(user.id, {"pending_deletion_at": deletion_date})
     dev = parse_device_info(request.headers.get("user-agent"))

@@ -5,7 +5,6 @@ import time
 import zipfile
 from unittest.mock import patch
 
-import pyotp
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -163,32 +162,21 @@ def test_idor_between_profiles_and_sessions(sec_client):
     assert r_bad_prof.status_code == 404
 
 
-def test_totp_2fa_setup_step_skipping_and_backup_code(sec_client):
-    client, _ = sec_client
-    setup = client.post("/api/auth/2fa/setup").json()
-    secret = setup["secret"]
-    code = pyotp.TOTP(secret).now()
-    enable = client.post("/api/auth/2fa/enable", json={"code": code})
-    assert enable.status_code == 200
-    backup_codes = enable.json()["backup_codes"]
-    assert len(backup_codes) == 8
+def test_removed_2fa_endpoints_and_normal_login(sec_client):
+    client, db = sec_client
+    for path in ("/api/auth/2fa/setup", "/api/auth/2fa/enable", "/api/auth/2fa/disable", "/api/auth/2fa/verify"):
+        res = client.post(path, json={})
+        assert res.status_code in (404, 405)
 
-    # Logout and sign in again -> Step 3 must require 2FA and cannot be skipped
+    # Logout and sign in again -> Step 3 completes authentication directly without 2FA
     client.post("/api/auth/logout")
     s1 = client.post("/api/auth/step1", json={"identifier": "alexjoseph", "password": "StrongPassword!123"}).json()
     s2 = client.post("/api/auth/step2/verify-pin", json={"step_token": s1["step_token"], "pin": "2580"}).json()
     s3 = client.post("/api/auth/step3", json={"step_token": s2["step_token"], "password": "StrongPassword!123"}).json()
-    assert s3["authenticated"] is False
-    assert s3["requires_2fa"] is True
-
-    # Trying to access protected API before 2FA fails with 401
-    assert client.get("/api/investments").status_code == 401
-
-    # Complete 2FA using a one-time backup code
-    s4 = client.post("/api/auth/2fa/verify", json={"step_token": s3["step_token"], "code": backup_codes[0]})
-    assert s4.status_code == 200
-    assert s4.json()["authenticated"] is True
-    client.headers.update({"X-CSRF-Token": s4.json()["csrf_token"]})
+    assert s3["authenticated"] is True
+    assert "requires_2fa" not in s3
+    assert "totp_enabled" not in s3["user"]
+    client.headers.update({"X-CSRF-Token": s3["csrf_token"]})
     assert client.get("/api/investments").status_code == 200
 
 

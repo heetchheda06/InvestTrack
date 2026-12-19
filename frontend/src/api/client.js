@@ -336,28 +336,6 @@ export const api = {
     if (data?.csrf_token) memoryCsrfToken = data.csrf_token;
     return data;
   },
-  verify2faStep: async (payload) => {
-    const data = await request("/auth/2fa/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (data?.csrf_token) memoryCsrfToken = data.csrf_token;
-    return data;
-  },
-  setup2fa: () => request("/auth/2fa/setup", { method: "POST" }),
-  enable2fa: (payload) =>
-    request("/auth/2fa/enable", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }),
-  disable2fa: (payload) =>
-    request("/auth/2fa/disable", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }),
   getSessions: () => request("/auth/sessions"),
   revokeSession: (sessionId) =>
     request(`/auth/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),

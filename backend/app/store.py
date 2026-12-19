@@ -556,6 +556,10 @@ class SQLStore:
                 r.device_id = existing_dev.id
         self.db.commit()
 
+    def migrate_remove_totp(self) -> None:
+        self.db.query(AuthAttempt).filter(AuthAttempt.step == "step_totp").delete()
+        self.db.commit()
+
     def find_user_by_email_revert_token_hash(self, token_hash: str) -> Optional[User]:
         return (
             self.db.query(User)
@@ -1184,10 +1188,6 @@ class MongoStore:
             auth_provider=doc.get("auth_provider", "local"),
             firebase_uid=doc.get("firebase_uid"),
             avatar_url=doc.get("avatar_url"),
-            totp_enabled=bool(doc.get("totp_enabled", False)),
-            totp_secret_enc=decrypt_field(doc.get("totp_secret_enc")),
-            totp_pending_secret_enc=decrypt_field(doc.get("totp_pending_secret_enc")),
-            totp_backup_codes_json=doc.get("totp_backup_codes_json"),
             pending_deletion_at=_to_dt(doc.get("pending_deletion_at")),
             hide_amounts_auto_seconds=doc.get("hide_amounts_auto_seconds", 60),
             pin_to_reveal_amounts=bool(doc.get("pin_to_reveal_amounts", False)),
@@ -1339,8 +1339,6 @@ class MongoStore:
     def update_user_fields(self, user_id: int, updates: dict[str, Any]) -> None:
         upd = dict(updates)
         for sec_field in (
-            "totp_secret_enc",
-            "totp_pending_secret_enc",
             "date_of_birth_enc",
             "export_secret_word_enc",
         ):
@@ -1822,6 +1820,20 @@ class MongoStore:
                 {"id": {"$in": ids}},
                 {"$set": {"device_id": dev_id}},
             )
+
+    def migrate_remove_totp(self) -> None:
+        self.db["users"].update_many(
+            {},
+            {
+                "$unset": {
+                    "totp_enabled": "",
+                    "totp_secret_enc": "",
+                    "totp_pending_secret_enc": "",
+                    "totp_backup_codes_json": "",
+                }
+            },
+        )
+        self.db["auth_attempts"].delete_many({"step": "step_totp"})
 
     def find_user_by_email_revert_token_hash(self, token_hash: str) -> Optional[SimpleNamespace]:
         doc = self.db["users"].find_one({"email_revert_token_hash": token_hash})

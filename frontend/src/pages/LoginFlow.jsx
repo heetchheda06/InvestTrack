@@ -64,8 +64,7 @@ export default function LoginFlow({
   // Step 3 fields
   const [confirmPassword, setConfirmPassword] = useState("");
 
-  // Optional 2FA (TOTP) & bot-filter fields
-  const [totpCode, setTotpCode] = useState("");
+  // Bot-filter fields
   const [turnstileToken, setTurnstileToken] = useState("");
   const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [honeypot, setHoneypot] = useState("");
@@ -278,28 +277,6 @@ export default function LoginFlow({
             password: confirmPassword,
           });
       setConfirmPassword("");
-      if (res?.requires_2fa) {
-        setStepToken(res.step_token);
-        setTotpCode("");
-        setView("totp");
-        return;
-      }
-      celebrate("coin");
-      onAuthenticated(res.user);
-    } catch (err) {
-      handleApiError(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleTotpSubmit = async (e) => {
-    e.preventDefault();
-    setError("");
-    setLoading(true);
-    try {
-      const res = await api.verify2faStep({ step_token: stepToken, code: totpCode });
-      setTotpCode("");
       celebrate("coin");
       onAuthenticated(res.user);
     } catch (err) {
@@ -873,47 +850,6 @@ export default function LoginFlow({
                   Forgot password?
                 </button>
               )}
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={resetToSignIn}
-              >
-                <ArrowLeft size={14} /> Back to sign in
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* STEP 4 (optional): TOTP Two-Factor Authentication */}
-        {view === "totp" && (
-          <form onSubmit={handleTotpSubmit} className="auth-form">
-            <h2 className="auth-title" style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
-              <ShieldCheck size={18} /> Extra security code
-            </h2>
-            <p className="auth-sub">
-              Enter the 6-digit code from your phone app, or one of your backup codes.
-            </p>
-            <div className="form-group">
-              <label className="form-label" htmlFor="totp-code">Security code or backup code</label>
-              <input
-                id="totp-code"
-                className="input"
-                required
-                autoFocus
-                autoComplete="one-time-code"
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
-                placeholder="123456 or XXXX-XXXX"
-              />
-            </div>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={loading || lockoutSeconds > 0}
-            >
-              {loading ? "Verifying..." : "Verify & Unlock"}
-            </button>
-            <div className="auth-links">
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"

@@ -3,7 +3,7 @@
 InvestTrack is hardened using **only free-tier tools and services**:
 - **Hosting / Compute:** Render Free Plan (512 MB RAM, Python `3.13.5`) + Firebase Hosting Free Tier
 - **Database:** MongoDB Atlas M0 (Free)
-- **Authentication:** Custom 3-step sequential flow + optional TOTP 2FA (`pyotp`) + Firebase Auth (Google Sign-In, free)
+- **Authentication:** Custom 3-step sequential flow + Firebase Auth (Google Sign-In, free)
 - **Bot Protection:** Cloudflare Turnstile (free), honeypot fields, minimum submit-time checks, and MongoDB TTL rate limiting
 - **Alerts:** Free SMTP (Brevo free tier or Gmail App Password)
 - **Supply Chain & Scanning:** `gitleaks`, Dependabot, `pip-audit`, `npm audit`, `ruff`, and OWASP ZAP Baseline
@@ -14,14 +14,14 @@ InvestTrack is hardened using **only free-tier tools and services**:
 
 | Threat | Implemented Control |
 |---|---|
-| Credential stuffing & brute force | 3-step login (Sign-in/Google -> PIN -> Password -> optional TOTP), Argon2id hashing (`memory_cost=19456` tuned for 512 MB), progressive delays, 5-attempt / 15-min lockouts persisted in MongoDB. |
+| Credential stuffing & brute force | 3-step login (Sign-in/Google -> PIN -> Password), Argon2id hashing (`memory_cost=19456` tuned for 512 MB), progressive delays, 5-attempt / 15-min lockouts persisted in MongoDB. |
 | Automated bots on auth forms | Cloudflare Turnstile server-side verification (`TURNSTILE_SECRET_KEY`), fail-closed when enabled, hidden honeypot (`website`), minimum submit time (`form_started_at`). |
 | Session hijacking & token replay | Short-lived access JWT (15 min) + rotating refresh token (7 days) in `HttpOnly`, `Secure`, `SameSite` cookies. Refresh token reuse revokes the entire session family and sends a security alert. |
 | CSRF | Double-submit CSRF cookie + `X-CSRF-Token` header verified via constant-time `secrets.compare_digest` on all state-changing requests. |
 | IDOR (cross-profile / cross-user) | Every query filters by authenticated `user.id` and validated `profile_id` (`X-Profile-Id`), returning `404` on mismatch. |
 | NoSQL operator injection | Pydantic v2 validation + global JSON middleware rejecting keys starting with `$` or containing `.`. |
 | XSS & clickjacking | React auto-escaping (no `dangerouslySetInnerHTML`), strict `Content-Security-Policy` (`object-src 'none'`, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`. |
-| Sensitive data exposure at rest | AES-256-GCM field-level encryption (`ENCRYPTION_KEY`, `enc:v1:...` prefix for rotation) on `policy_number`, `fd_number`, `folio_number`, `notes`, and `totp_secret_enc`. |
+| Sensitive data exposure at rest | AES-256-GCM field-level encryption (`ENCRYPTION_KEY`, `enc:v1:...` prefix for rotation) on `policy_number`, `fd_number`, `folio_number`, `notes`, and `date_of_birth_enc`. |
 | Malicious file uploads & prompt injection | Magic-byte validation (`filetype`), blocked macro/executable extensions (`.xlsm`, `.docm`, `.exe`, `.js`, `.html`, `.zip`), ZIP bomb & `vbaProject.bin` checks, random temp filenames deleted immediately after import, PAN/Aadhaar/account masking before LLM calls. |
 | Secret leaks & vulnerable deps | `.gitignore`, `.pre-commit-config.yaml` (`gitleaks`), GitHub Actions (`gitleaks`, `pip-audit`, `npm audit --audit-level=high`, `ruff`, `pytest`), Dependabot. |
 
@@ -90,7 +90,7 @@ python scripts/rotate_keys.py --reencrypt-mongo
 1. **Revoke all sessions:** Click **Log out everywhere** in Settings -> Logged-in Devices (or clear `user_sessions` in MongoDB).
 2. **Rotate secrets:** Rotate `INVESTTRACK_SECRET_KEY`, `ENCRYPTION_KEY` (via `rotate_keys.py`), MongoDB Atlas password, SMTP password, and AI API keys.
 3. **Inspect audit logs:** Review Settings -> Security Activity (or `audit_logs` collection in MongoDB, retained 180 days).
-4. **Reset credentials:** Change account password, security PIN, and regenerate 2FA + recovery codes.
+4. **Reset credentials:** Change account password, security PIN, and regenerate recovery codes.
 
 ---
 
@@ -99,5 +99,5 @@ python scripts/rotate_keys.py --reencrypt-mongo
   ```bash
   docker run --rm -t ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t http://host.docker.internal:8000
   ```
-- **WebAuthn Passkeys:** Deferred to Future Ideas because InvestTrack enforces a strict sequential 3-step login flow (Step 1 -> PIN -> Password -> optional TOTP).
+- **WebAuthn Passkeys:** Deferred to Future Ideas because InvestTrack enforces a strict sequential 3-step login flow (Step 1 -> PIN -> Password).
 - **Atlas `0.0.0.0/0`:** Required on Render Free Plan due to dynamic outbound IPs; mitigated via least-privilege DB user, TLS, and field-level AES-256-GCM encryption.

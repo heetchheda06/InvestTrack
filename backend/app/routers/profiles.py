@@ -24,7 +24,6 @@ from ..security import (
     send_security_alert_email,
     validate_pin,
     verify_secret,
-    verify_totp_code,
 )
 from ..store import get_store
 
@@ -121,7 +120,6 @@ class ResetProfilePinRequest(BaseModel):
 class DeleteProfileRequest(BaseModel):
     confirm_name: str = Field(..., min_length=1)
     password: Optional[str] = None
-    totp_code: Optional[str] = None
 
 
 def _serialize_profile(prof, unlocked_ids: set[int], store) -> dict:
@@ -264,9 +262,6 @@ def delete_profile(
     if payload.password is not None:
         if not user.password_hash or not verify_secret(payload.password, user.password_hash):
             raise HTTPException(status_code=401, detail="Account password is incorrect.")
-    if getattr(user, "totp_enabled", False):
-        if not payload.totp_code or not verify_totp_code(getattr(user, "totp_secret_enc", None), payload.totp_code):
-            raise HTTPException(status_code=401, detail="Valid 2FA code is required to delete a profile.")
 
     prof_name = prof.name
     store.delete_profile(profile_id, user.id)
